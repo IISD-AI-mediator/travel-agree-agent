@@ -230,6 +230,25 @@ test('데이터로 확인하지 못한 조건은 "미확인": 탈락시키지 �
   assert.deepEqual(view(room, b).results.stay.unknown, [], '일반 모드에서 다른 사람의 조건은 알리지 않는다');
 });
 
+test('조건 표시는 사용자가 직접 고른다: Agent가 짐작해서 미리 골라 두지 않는다', async () => {
+  const base = aiMock();
+  setAiMock(async (task, p) => {
+    const out = await base(task, p);
+    if (task === 'extractConditions') out.conditions.forEach((c, i) => { c.hint = i === 0 ? 'must' : 'flex'; });
+    return out;
+  });
+  setPlacesMock(placesMock()); setHotelsMock(null);
+  const { room, parts: [a] } = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }]);
+  await act(room, a, 'method', { stage: 'dest', method: 'quick' });
+  await act(room, a, 'answer', { stage: 'dest', key: view(room, a).cur.questions[0].key, custom: 'avoid:비행기, want:바다' });
+  await act(room, a, 'summarize', { stage: 'dest' });
+  const conds = view(room, a).cur.my.conds;
+  assert.deepEqual(conds.map((c) => [c.level, c.hint]), [[null, undefined], [null, undefined]], '어느 조건도 미리 골라져 있지 않고, 추천도 보여 주지 않는다');
+  await assert.rejects(act(room, a, 'submit', { stage: 'dest' }), /하나씩 골라/);
+  for (const c of conds) await act(room, a, 'level', { stage: 'dest', condId: c.id, level: 'flex' });
+  await act(room, a, 'submit', { stage: 'dest' });
+});
+
 /* ---------- 숙박 요금 ---------- */
 
 test('숙박 요금: Google 호텔에서 여행 날짜로 가져와 후보에 붙이고, 그 값으로 요금 조건을 검증한다', async () => {

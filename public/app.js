@@ -286,7 +286,7 @@ function Join({ pub, hostKey, onJoined }) {
       <p class="sub">${[`${pub.origin} 출발`, pub.trip, deadlineText(pub.deadline)].filter(Boolean).join(' · ')}</p>
       <div class="hr"></div>
       <label class="label" style="margin-top:0" for="nm">이름 또는 별명</label>
-      <input id="nm" class="field" placeholder="예) 기욱" maxlength="12" value=${name} onInput=${(e) => setName(e.target.value)} />
+      <input id="nm" class="field" placeholder="예) 익명" maxlength="12" value=${name} onInput=${(e) => setName(e.target.value)} />
       <label class="label" for="pw">비밀번호</label>
       <input id="pw" class="field" type="password" inputmode="numeric" placeholder="숫자 4자리" maxlength="4" value=${pw}
         onInput=${(e) => setPw(e.target.value.replace(/\D/g, ''))} onKeyDown=${(e) => e.key === 'Enter' && go()} />

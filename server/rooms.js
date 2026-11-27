@@ -267,7 +267,8 @@ async function summarize(room, p, { stage }) {
     ps.seq += 1;
     ps.conds.push({
       id: prev?.id || `${p.id}.${sk}.${ps.seq}`, pid: p.id, stage: sk, label, vkey: label,
-      type: f.type, limit: f.limit, level: prev ? prev.level : (f.hint || null),
+      // 꼭 지켜요 / 양보 가능해요는 사용자가 직접 고른다. Agent가 미리 골라 두지 않는다
+      type: f.type, limit: f.limit, level: prev ? prev.level : null,
     });
   }
   ps.drafted = true;
