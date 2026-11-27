@@ -162,8 +162,12 @@ export function forAi(c) {
   if (c.address) out.주소 = c.address;
   if (c.type) out.유형 = c.type;
   if (c.rating != null) out.평점 = `${c.rating} (리뷰 ${c.ratingCount ?? 0}개)`;
-  if (c.priceRange) out.가격대 = `${c.priceRange.start}~${c.priceRange.end ?? ''} ${c.priceRange.currency}`;
-  else if (c.priceLevel) out.가격수준 = c.priceLevel;
+  if (c.priceRange) {
+    out.가격대 = `${c.priceRange.start}~${c.priceRange.end ?? ''} ${c.priceRange.currency}`;
+    // 현지 통화 가격대를 실제 환율로 환산한 값 (fx.js). 환율을 못 받았으면 없다
+    const h = c.priceHome;
+    if (h) out.가격대_환산 = `약 ${h.start}~${h.end ?? ''} ${h.currency === 'KRW' ? '원' : h.currency} (${h.date} 환율로 환산)`;
+  } else if (c.priceLevel) out.가격수준 = c.priceLevel;
   if (c.summary) out.소개 = c.summary;
   if (c.amenities?.length) out.편의정보 = c.amenities;
   if (c.hours?.length) out.영업시간 = c.hours;

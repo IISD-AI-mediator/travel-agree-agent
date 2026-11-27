@@ -64,6 +64,9 @@ const AMENITY = {
   'business center': '비즈니스 센터', golf: '골프', 'ev charger': '전기차 충전', elevator: '엘리베이터', balcony: '발코니', heating: '난방',
   'outdoor grill': '바비큐 그릴', patio: '테라스', fireplace: '벽난로', microwave: '전자레인지', 'cable tv': 'TV', tv: 'TV', crib: '아기 침대',
   'ironing board': '다리미', 'oven stove': '조리대', dishwasher: '식기세척기', sauna: '사우나', 'private bathroom': '전용 욕실', 'shared bathroom': '공용 욕실',
+  // 해외 숙소에서 자주 나오는 것. Public bath는 대욕장이지 온천이라는 뜻은 아니다
+  'public bath': '대욕장', 'hot spring': '온천', transfer: '픽업 서비스', 'private beach': '전용 해변', casino: '카지노', 'water park': '워터파크',
+  'all-inclusive available': '올인클루시브 가능', 'breakfast buffet': '조식 뷔페', garden: '정원', 'ocean view': '오션뷰', terrace: '테라스',
 };
 export function amenityKo(text) {
   let s = String(text).trim();

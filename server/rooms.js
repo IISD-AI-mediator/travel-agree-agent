@@ -10,6 +10,7 @@ import * as E from './engine.js';
 import * as A from './agents.js';
 import * as P from './places.js';
 import * as H from './hotels.js';
+import * as F from './fx.js';
 import { aiReady, aiStatus, AiError } from './ai.js';
 import { notice, direction } from './notices.js';
 import { buildView } from './view.js';
@@ -352,10 +353,16 @@ async function findCandidates(room, sk, conds) {
   const center = stay?.location || dest.location;
   const priced = sk === 'stay' && H.hotelsReady() && room.trip;
   const pool = await P.searchPlaces(sk, queries, center, stay?.location ? 8000 : 25000, priced ? STAY_POOL : sk === 'stay' ? PLACE_COUNT + 6 : PLACE_COUNT);
+  // 해외에서는 가격대가 현지 통화로 내려온다. 실제 환율로 환산한 금액을 붙여 원화 예산 조건과 대조할 수 있게 한다
+  await F.attachHome(pool);
   if (sk !== 'stay') return pool;
   // 숙소는 정해진 여행지 안이어야 한다. 직선거리만으로는 이웃 지역(강릉 ↔ 평창)이 섞이므로 주소로 확인하고,
-  // 주소로 알 수 없으면 중심에서 가까운 곳만 받는다
-  const inRegion = (c) => (c.address && c.address.includes(dest.name)) || P.distanceKm(center, c.location) <= REGION_KM;
+  // 주소로 알 수 없으면 중심에서 가까운 곳만 받는다.
+  // 해외는 주소가 현지 표기(예: "Chuo Ward, Fukuoka")라 여행지 이름이 들어 있지 않아 주소로 가를 수 없다.
+  // 그때는 지도 검색 결과가 퍼져 있는 범위까지를 여행지로 본다 (섬이나 넓은 휴양지는 숙소가 중심에서 멀다)
+  const named = pool.some((c) => c.address && c.address.includes(dest.name));
+  const reach = named ? REGION_KM : Math.max(REGION_KM, ...pool.map((c) => P.distanceKm(center, c.location) ?? 0));
+  const inRegion = (c) => (c.address && c.address.includes(dest.name)) || P.distanceKm(center, c.location) <= reach;
   const settle = (list, all) => (list.length >= 3 ? list : all).slice(0, PLACE_COUNT); // 너무 적게 남으면 걸러 내지 않는다
   if (!priced) return settle(pool.filter(inRegion), pool);
 

@@ -8,7 +8,8 @@ for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 
 const assert = (await import('node:assert/strict')).default;
 const R = await import('../server/rooms.js');
 const { setAiMock } = await import('../server/ai.js');
-const { setPlacesMock } = await import('../server/places.js');
+const { setPlacesMock, forAi } = await import('../server/places.js');
+const Fx = await import('../server/fx.js');
 const H = await import('../server/hotels.js');
 const { setHotelsMock } = H;
 const { aiMock, placesMock, hotelsMock, fixture } = await import('./fixtures.js');
@@ -312,6 +313,68 @@ test('숙박 요금 맞추기: 이름과 좌표가 맞는 숙소에만 요금을
   assert.deepEqual(extra.map((c) => [c.name, c.stayPrice.perNight]), [['바다 모텔', 50000], ['옆집 모텔', 40000], ['Next Door Inn', 45000]]);
   assert.ok(extra.every((c) => c.id.startsWith('gh:') && c.location && c.mapsUri));
   setHotelsMock(null);
+});
+
+/* ---------- 해외 여행지 ---------- */
+
+test('해외: 현지 통화 가격대는 실제 환율로 환산해 붙이고, 환율을 못 받으면 값을 지어내지 않는다', async () => {
+  Fx.setFxMock(async () => ({ rates: { JPY: 0.1068, USD: 0.000744 }, date: '2026-11-27' })); // 1원 = 0.1068엔
+  const mk = (start, end, currency) => ({ name: '식당', priceRange: { start, end, currency } });
+  const cands = [mk(2000, 3000, 'JPY'), mk(10000, 20000, 'KRW'), mk(15, null, 'USD'), mk(100, 200, 'XXX'), { name: '가격 없음' }];
+  assert.equal(await Fx.attachHome(cands), 2);
+  const h = cands[0].priceHome;
+  assert.deepEqual([h.start, h.end, h.currency, h.from, h.date], [18700, 28100, 'KRW', 'JPY', '2026-11-27']);
+  assert.equal(cands[1].priceHome, undefined, '원화는 그대로');
+  assert.deepEqual([cands[2].priceHome.start, cands[2].priceHome.end], [20200, null]);
+  assert.equal(cands[3].priceHome, undefined, '환율표에 없는 통화');
+  assert.match(forAi(cands[0]).가격대_환산, /18700~28100 원 \(2026-11-27 환율/);
+  assert.equal(forAi(cands[1]).가격대_환산, undefined);
+
+  Fx.setFxMock(async () => { throw new Error('연결 실패'); });
+  const again = [mk(2000, 3000, 'JPY')];
+  assert.equal(await Fx.attachHome(again), 0);
+  assert.equal(again[0].priceHome, undefined);
+  assert.equal(forAi(again[0]).가격대_환산, undefined);
+  Fx.setFxMock(null);
+});
+
+test('해외: 주소가 현지 표기여도 숙소를 찾고, 음식점 가격대를 원화로 환산해 보여 준다', async () => {
+  use({ priced: true });
+  Fx.setFxMock(async () => ({ rates: { JPY: 0.1068 }, date: '2026-11-27' }));
+  // 해외 흉내: 주소에 여행지 이름이 없고, 숙소 한 곳은 중심에서 약 29km 떨어져 있고, 음식점 가격대는 엔화다
+  const base = placesMock();
+  setPlacesMock(async (body) => (await base(body)).map((p) => {
+    if (p.id.startsWith('s-')) return { ...p, formattedAddress: '1-chome Somewhere, Chuo Ward', location: p.id.endsWith('-4') ? { latitude: p.location.latitude + 0.25, longitude: p.location.longitude } : p.location };
+    if (p.id.startsWith('f-')) return { ...p, formattedAddress: '2-chome Somewhere', priceRange: { startPrice: { units: '2000', currencyCode: 'JPY' }, endPrice: { units: '3000', currencyCode: 'JPY' } } };
+    return p;
+  }));
+  const checkIn = H.addDays(new Date().toISOString().slice(0, 10), 20);
+  const { room, parts: [a, b] } = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }], { checkIn, nights: 1 });
+  await act(room, a, 'close');
+  for (const p of [a, b]) await answer(room, p, 'dest', 'want:바다');
+  await until(() => phase(room) === 'pick');
+  const d = view(room, a).cur.pick.cands[0].id;
+  for (const p of [a, b]) await act(room, p, 'picks', { ids: [d] });
+  for (const p of [a, b]) await act(room, p, 'ack', { stage: 'dest' });
+
+  for (const p of [a, b]) await answer(room, p, 'stay', '');
+  await until(() => phase(room) === 'pick');
+  const pool = room.stages.stay.pool;
+  const of = (word) => pool.find((c) => c.name.includes(word));
+  assert.ok(of('바다호텔').stayPrice && of('호텔온리'), '주소로 가를 수 없어도 숙소 후보가 나온다');
+  assert.ok(pool.some((c) => c.id === `s-${room.picked.dest.name}-4`), '지도 검색에 나온 먼 숙소도 남는다');
+  assert.ok(of('이웃도시'), '주소로 가를 수 없으면 지도 검색 결과가 퍼진 범위까지를 여행지로 본다');
+  const s = view(room, a).cur.pick.cands[0].id;
+  for (const p of [a, b]) await act(room, p, 'picks', { ids: [s] });
+  for (const p of [a, b]) await act(room, p, 'ack', { stage: 'stay' });
+
+  for (const p of [a, b]) await answer(room, p, 'food', '');
+  await until(() => phase(room) === 'pick');
+  const food = view(room, a).cur.pick.cands[0];
+  assert.ok(food.sub.includes('약 18,700~28,100원'), food.sub);
+  assert.ok(food.facts.some(([k, v]) => k === '가격대' && v === '2,000~3,000 JPY (약 18,700~28,100원)'));
+  assert.match(food.priceNote, /11월 27일 환율/);
+  Fx.setFxMock(null);
 });
 
 test('일반 모드: 통과 후보가 적으면 해당 참여자에게만, 실제 값에 맞춘 한도를 되묻는다', async () => {

@@ -4,6 +4,7 @@ import { setupStatus } from '../server/rooms.js';
 import * as A from '../server/agents.js';
 import * as P from '../server/places.js';
 import * as H from '../server/hotels.js';
+import * as F from '../server/fx.js';
 
 const su = setupStatus();
 console.log(`AI:          ${su.aiText}`);
@@ -73,6 +74,15 @@ if (su.hotels) {
     });
   }
 } else { console.log('– 숙박 요금 키(SERPAPI_API_KEY)가 없어 요금 점검을 건너뜁니다. 숙소 요금 조건은 미확인으로 남아요.\n'); }
+
+// 환율: 해외 여행지의 음식점 가격대(현지 통화)를 원화로 환산할 때 쓴다. 키가 필요 없고, 못 받아도 국내 여행에는 영향이 없다
+{
+  const fx = await F.rateOf('JPY');
+  const usd = await F.rateOf('USD');
+  console.log(fx && usd
+    ? `✓ 환율 — ExchangeRate-API (${fx.date} 기준)\n  100엔 = ${Math.round(fx.rate * 100).toLocaleString('ko-KR')}원 · 1달러 = ${Math.round(usd.rate).toLocaleString('ko-KR')}원\n`
+    : '– 환율을 받지 못했어요. 해외 여행지에서 현지 통화로 된 가격대의 예산 조건은 미확인으로 남아요.\n');
+}
 
 console.log(failed ? '점검에 실패한 항목이 있어요. 위 메시지를 확인해 주세요.' : '모두 정상이에요. npm start로 실행하세요.');
 process.exit(failed ? 1 : 0);

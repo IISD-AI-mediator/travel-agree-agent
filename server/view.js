@@ -11,6 +11,10 @@ const price = (c) => (c.priceRange
   ? `${c.priceRange.start.toLocaleString('ko-KR')}${c.priceRange.end != null ? `~${c.priceRange.end.toLocaleString('ko-KR')}` : '~'} ${c.priceRange.currency === 'KRW' ? '원' : c.priceRange.currency}`
   : c.priceLevel);
 const won = (n, cur) => `${Math.round(n).toLocaleString('ko-KR')}${cur === 'KRW' ? '원' : ` ${cur}`}`;
+// 해외 음식점: 현지 통화 가격대를 실제 환율로 환산한 값 (fx.js). 환율을 못 받았으면 없다
+const homePrice = (c) => (c.priceHome
+  ? `약 ${c.priceHome.start.toLocaleString('ko-KR')}${c.priceHome.end != null ? `~${c.priceHome.end.toLocaleString('ko-KR')}` : '~'}${c.priceHome.currency === 'KRW' ? '원' : ` ${c.priceHome.currency}`}`
+  : null);
 // 숙박 요금: Google 호텔에서 여행 날짜로 조회한 1박 최저가 (hotels.js)
 const night = (c) => (c.stayPrice ? `1박 ${won(c.stayPrice.perNight, c.stayPrice.currency)}~` : null);
 
@@ -24,7 +28,7 @@ export function candView(room, sk, id, checkConds = []) {
   const st = room.stages[sk];
   const bits = sk === 'dest'
     ? [c.address, c.distanceKm != null ? `${room.origin}에서 약 ${c.distanceKm}km` : null]
-    : [c.type, stars(c), night(c) || price(c)];
+    : [c.type, stars(c), night(c) || homePrice(c) || price(c)];
   const facts = [];
   if (sk === 'dest') {
     facts.push(['위치', c.address]);
@@ -41,7 +45,7 @@ export function candView(room, sk, id, checkConds = []) {
     } else if (sk === 'stay' && room.stayPriced) {
       facts.push(['1박 요금', '이 날짜의 요금을 찾지 못했어요']);
     }
-    if (price(c)) facts.push(['가격대', price(c)]);
+    if (price(c)) facts.push(['가격대', homePrice(c) ? `${price(c)} (${homePrice(c)})` : price(c)]);
     const amen = [...new Set([...c.amenities, ...(c.hotelAmenities || [])])].slice(0, 10);
     if (amen.length) facts.push(['편의', amen.join(' · ')]);
   }
@@ -49,7 +53,8 @@ export function candView(room, sk, id, checkConds = []) {
     id: c.id, name: c.name, sub: bits.filter(Boolean).join(' · '), blurb: c.summary || null,
     facts, mapsUri: c.mapsUri || null,
     src: c.source === 'hotels' ? 'Google 호텔' : 'Google Maps',
-    priceNote: c.stayPrice ? '요금 · Google 호텔, 조회 시점 최저가' : null,
+    priceNote: c.stayPrice ? '요금 · Google 호텔, 조회 시점 최저가'
+      : c.priceHome ? `원화 환산 · ${fmtDay(c.priceHome.date)} 환율 (ExchangeRate-API)` : null,
     checks: checkConds.map((k) => ({ label: k.label, status: E.stat(st.matrix, k, c), basis: E.cellOf(st.matrix, k, c)?.basis || '' })),
   };
 }
