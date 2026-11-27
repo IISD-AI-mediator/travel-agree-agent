@@ -24,6 +24,18 @@ const AXES = {
   food: '못 먹거나 피하는 음식, 1인 식사 예산, 끌리는 음식 종류, 식당 분위기나 편의(단체석, 주차, 웨이팅 등)',
 };
 
+// 선택지는 실제 데이터로 확인할 수 있는 것만 낸다. 확인할 수 없는 선택지를 내면 결과에 "확인하지 못했어요"만 쌓인다
+const CHECKABLE = {
+  stay: {
+    can: '1박 요금, 호텔 등급(3성급 · 4성급 · 5성급), 평점, 시설 유무(수영장, 조식, 주차, 와이파이, 스파 · 사우나, 피트니스, 레스토랑 · 바, 주방, 세탁, 반려동물 동반, 해변 인접, 공항 셔틀, 휠체어 이용), 소개글에 나오는 성격(바다 전망, 고급, 가족형 등), 위치 평점, 손님 리뷰에서 좋게 언급되는 주제(청결, 서비스, 객실, 수영장, 조식, 분위기), 주변 명소까지의 이동 시간',
+    cannot: '층수나 고층 여부, 인테리어가 새것인지 낡았는지, 소음 정도, 객실 크기 · 침대 종류, 시설의 생김새(인피니티 풀, 수영장이 예쁜지), 가성비 같은 주관적 평가, 사진이 잘 나오는지',
+  },
+  food: {
+    can: '1인 가격대, 음식 종류(한식 · 일식 · 해산물 · 고기 · 면 등), 평점과 리뷰 수, 편의(단체 이용, 주차, 예약, 포장 · 배달, 야외 좌석, 아이 동반, 반려견 동반, 주류 판매, 채식 메뉴), 영업시간(아침 · 점심 · 저녁, 요일), 숙소에서의 거리',
+    cannot: '웨이팅 길이, 맛의 정도(맵기 · 간), 양, 조용한지 시끄러운지, 인테리어나 분위기, 사진이 잘 나오는지, 친절한지',
+  },
+};
+
 /** 반환 [{ key, q, hint, multi, options:[label], none, other }] */
 export async function designQuestions({ stage, origin, dest, stay, trip, priceBasis }) {
   const where = [
@@ -38,9 +50,13 @@ export async function designQuestions({ stage, origin, dest, stay, trip, priceBa
     '- 질문은 3~4개, 각 질문은 한 문장의 편안한 존댓말로 씁니다.',
     '- options는 눌러서 고르는 선택지 3~5개입니다. 짧은 명사구로 쓰고, 금액은 "10만 원"처럼 원 단위로, 시간은 "3시간"처럼 씁니다.',
     '- 여러 개를 고를 수 있는 질문은 multi를 true로 합니다. 금액이나 시간처럼 하나만 고르는 질문은 false입니다.',
+    '- options에는 "어디든 좋음", "상관없음", "아무거나"처럼 아무래도 좋다는 선택지를 넣지 않습니다. 그 뜻은 none 하나로 충분합니다.',
     '- none은 "상관없어요"나 "없어요"처럼 조건이 없다는 선택지, other는 "다른 금액 입력"처럼 직접 입력하는 버튼의 이름입니다.',
     '- hint는 질문을 이해하는 데 꼭 필요할 때만 한 문장으로 쓰고, 필요 없으면 빈 문자열로 둡니다.',
     '- 이 여행지에서 있을 수 없는 선택지(내륙 도시의 오션뷰 등)는 넣지 않습니다.',
+    CHECKABLE[stage] ? `- 선택지는 실제 데이터로 확인할 수 있는 것만 냅니다. 확인할 수 있는 것: ${CHECKABLE[stage].can}.` : null,
+    CHECKABLE[stage] ? `- 데이터로 확인할 수 없는 것은 질문으로도 선택지로도 내지 않습니다: ${CHECKABLE[stage].cannot}.` : null,
+    CHECKABLE[stage] ? '- 선택지 하나에는 한 가지만 담고, 꾸미는 말을 붙이지 않습니다. "수영장이 예쁜 리조트"가 아니라 "수영장", "가성비 좋은 비즈니스 호텔"이 아니라 "3성급 이하"나 금액으로, "고층 전망의 럭셔리 호텔"이 아니라 "5성급"과 "바다 전망"으로 나눠 씁니다.' : null,
     // 요금 조건을 실제로 대조할 수 있는 값과 같은 기준으로 묻게 한다
     priceBasis ? `- 숙박 요금은 실제 요금 데이터(${priceBasis})와 대조합니다. 요금을 물을 때는 1인당이 아니라 "객실 1개의 1박 요금"으로 묻고, hint에 그 기준을 한 문장으로 적습니다.` : null,
   ].filter(Boolean).join('\n');
@@ -94,21 +110,24 @@ export async function chatReply({ name, stage, context, questions, answered, cha
 
 /**
  * 질문지 답변과 대화를 조건 목록으로 정리한다.
- * 반환 [{ label, type:'limit'|'want'|'avoid', limit:{name,value,unit,dir}|null, hint:'must'|'flex'|null }]
+ * recap: 질문지에서 고른 답을 하나씩 [{ q, a }]. "상관없어요"로 답한 질문은 들어 있지 않다
+ * 반환 [{ label, type:'limit'|'want'|'avoid', limit:{name,value,unit,dir}|null, hint:'must'|'flex'|null, from:답 번호(대화에서 나온 조건은 -1) }]
  */
 export async function extractConditions({ name, stage, context, recap, chat }) {
   const system = [
     `당신은 ${name} 님의 대리인 Agent입니다. 「${STAGE_LABEL[stage]}」에 대해 ${name} 님이 말한 내용을, 후보 장소와 하나씩 대조할 수 있는 조건 목록으로 정리합니다. ${context}`,
-    '- 사용자가 실제로 말한 것만 넣습니다. "상관없어요", "없어요"라고 답한 항목은 조건이 아닙니다.',
+    '- 사용자가 실제로 말한 것만 넣습니다. "상관없어요", "없어요", "어디든 좋아요"처럼 아무래도 좋다는 답은 조건이 아닙니다.',
+    '- 질문지 답변에 적힌 선택은 하나도 빠뜨리지 않고 각각 조건으로 만듭니다. 당연해 보이는 답도 조건입니다. 예를 들어 여행 범위를 "국내 여행"으로 골랐으면 "국내", "가까운 해외"로 골랐으면 "가까운 해외"가 조건입니다. 답이 하나뿐이어도 그 하나를 조건으로 만듭니다.',
     '- 조건 하나에는 한 가지만 담습니다. "바다도 보이고 조용한 곳"은 두 조건으로 나눕니다.',
     '- type: 금액 · 시간 · 거리처럼 숫자 한도가 있으면 "limit", 있었으면 하는 것은 "want", 피하고 싶은 것은 "avoid".',
     '- label: 짧은 명사구로 씁니다. want는 "오션뷰", "한식"처럼, avoid는 "해산물 제외", "공용 욕실 제외"처럼 씁니다. limit이면 label은 비워 두어도 됩니다.',
-    '- limit일 때: limit_name은 한도의 이름("1박 요금", "1인 식사 예산", "편도 이동 시간"), limit_value는 숫자, limit_unit은 단위입니다. 금액은 원 단위 숫자로(12만 원 → 120000, 단위 "원"), 시간은 시간 단위로(2시간 30분 → 2.5, 단위 "시간") 적습니다. limit_dir은 그 값 이하여야 하면 "max", 이상이어야 하면 "min"입니다.',
+    '- limit일 때: limit_name은 한도의 이름이고 질문에 쓰인 말을 그대로 따릅니다(예: "1박 요금", "1인 식사 예산", "1인 여행 예산", "편도 이동 시간"). 질문이 여행 전체 예산을 물었는데 "식사 예산"으로 바꿔 적으면 안 됩니다. limit_value는 숫자, limit_unit은 단위입니다. 금액은 원 단위 숫자로(12만 원 → 120000, 단위 "원"), 시간은 시간 단위로(2시간 30분 → 2.5, 단위 "시간") 적습니다. limit_dir은 그 값 이하여야 하면 "max", 이상이어야 하면 "min"입니다.',
     '- limit이 아니면 limit_name은 빈 문자열, limit_value는 null, limit_unit은 빈 문자열, limit_dir은 "none"입니다.',
+    '- from: 그 조건이 나온 질문지 답변의 번호입니다. 대화에서 나온 조건은 -1입니다. 번호가 붙은 질문지 답변 하나하나마다 조건이 적어도 하나씩 있어야 합니다.',
     '- hint: 사용자가 절대 안 된다고 했거나 알레르기 · 건강 · 종교 같은 이유면 "must", 취향이나 희망이라고 했으면 "flex", 알 수 없으면 "none". 최종 선택은 사용자가 직접 합니다.',
   ].join('\n');
   const parts = [];
-  if (recap.length) parts.push(`질문지 답변:\n${recap.map((r) => `- ${r.q} → ${r.a}`).join('\n')}`);
+  if (recap.length) parts.push(`질문지 답변:\n${recap.map((r, i) => `${i}. ${r.q} → ${r.a}`).join('\n')}`);
   if (chat.length) parts.push(`대화:\n${chat.map((m) => `${m.role === 'agent' ? 'Agent' : '사용자'}: ${m.text}`).join('\n')}`);
   const out = await aiJson('extractConditions', {
     system,
@@ -118,7 +137,7 @@ export async function extractConditions({ name, stage, context, recap, chat }) {
       conditions: S.arr(S.obj({
         label: S.str, type: S.oneOf('limit', 'want', 'avoid'),
         limit_name: S.str, limit_value: S.numOrNull, limit_unit: S.str, limit_dir: S.oneOf('max', 'min', 'none'),
-        hint: S.oneOf('must', 'flex', 'none'),
+        hint: S.oneOf('must', 'flex', 'none'), from: S.int,
       })),
     }),
     payload: { name, stage, recap, chat },
@@ -131,6 +150,7 @@ export async function extractConditions({ name, stage, context, recap, chat }) {
       type: isLimit ? 'limit' : c.type === 'avoid' ? 'avoid' : 'want',
       limit: isLimit ? { name: String(c.limit_name).trim().slice(0, 20), value: Number(c.limit_value), unit: String(c.limit_unit || '').trim().slice(0, 6), dir: c.limit_dir } : null,
       hint: c.hint === 'none' ? null : c.hint,
+      from: Number.isInteger(c.from) ? c.from : -1,
     };
   }).filter((c) => c.limit || c.label);
 }
@@ -203,7 +223,7 @@ export async function verify({ stage, origin, dest, cands, conds }) {
       ? null
       :'- 후보 정보에 리뷰발췌가 있으면, 손님 몇 명의 경험이므로 여러 리뷰가 같은 말을 하거나 분명히 적혀 있을 때만 근거로 씁니다. 리뷰발췌가 없는 후보는 유형 · 소개 · 편의정보 · 가격대만으로 판정합니다.',
     stage === 'stay'
-      ? '- 숙박 요금 조건은 후보 정보에 "1박_요금"이 있을 때만 판정합니다. 그 값은 적힌 날짜와 인원 기준으로 객실 1개를 1박 하는 최저가입니다. 조건이 1박 요금이면 value에 그 금액을 그대로 적습니다. 조건이 1인당 금액이면 기준 인원으로 나눈 값을, 전체 숙박비이면 박 수를 곱한 값을 적고 basis에 계산 기준을 밝힙니다. "1박_요금"이 없으면 리뷰나 등급으로 짐작하지 말고 unknown으로 둡니다. "숙소시설"에 적힌 시설은 있는 것으로 판정해도 됩니다. 다만 이름만 비슷한 다른 시설로는 ok를 주지 않습니다(예: 대욕장이나 사우나가 있다고 온천인 것은 아니므로, 온천이라는 말이 없으면 unknown).'
+      ? '- 숙박 요금 조건은 후보 정보에 "1박_요금"이 있을 때만 판정합니다. 그 값은 적힌 날짜와 인원 기준으로 객실 1개를 1박 하는 최저가입니다. 조건이 1박 요금이면 value에 그 금액을 그대로 적습니다. 조건이 1인당 금액이면 기준 인원으로 나눈 값을, 전체 숙박비이면 박 수를 곱한 값을 적고 basis에 계산 기준을 밝힙니다. "1박_요금"이 없으면 리뷰나 등급으로 짐작하지 말고 unknown으로 둡니다. "숙소시설"에 적힌 시설은 있는 것으로 판정해도 되고, "없는_시설"에 적힌 시설은 없는 것입니다. "숙소시설"이 4개 이상 적혀 있는 숙소라면 그 목록은 Google 호텔이 확인한 시설 목록이므로, 수영장 · 조식 · 주차 · 스파 · 사우나 · 피트니스 · 레스토랑 · 바 · 주방 · 반려동물 동반 같은 주요 시설이 거기에 없으면 없는 것으로 보고 violate로 판정하며 basis에 "시설 목록에 없음"이라고 적습니다. "숙소시설"이 없거나 3개 이하인 숙소는 목록이 비어 있는 것일 수 있으므로 unknown입니다. 호텔 등급 조건은 "호텔등급"이 있으면 그 값으로 판정하고, 없으면 unknown입니다. "리뷰_주제"는 Google 호텔이 손님 리뷰를 주제별로 센 것입니다. 어떤 주제의 긍정이 부정의 두 배 이상이면 그 점이 좋다는 근거로, 부정이 긍정보다 많으면 나쁘다는 근거로 쓸 수 있고 basis에 건수를 적습니다(예: "리뷰 청결 긍정 40 · 부정 5"). "호텔등급"과 "소개"에 적힌 성격(바다 전망, 고급 등), "위치_평점", "주변"의 이동 시간도 근거입니다. 다만 이름만 비슷한 다른 시설로는 ok를 주지 않습니다(예: 대욕장이나 사우나가 있다고 온천인 것은 아니므로, 온천이라는 말이 없으면 unknown).'
       : null,
     stage === 'dest'
       ? null

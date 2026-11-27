@@ -11,6 +11,7 @@ import * as A from './agents.js';
 import * as P from './places.js';
 import * as H from './hotels.js';
 import * as F from './fx.js';
+import * as G from './geo.js';
 import { aiReady, aiStatus, AiError } from './ai.js';
 import { notice, direction } from './notices.js';
 import { buildView } from './view.js';
@@ -36,7 +37,7 @@ export class AppError extends Error {
 }
 const fail = (code, message) => { throw new AppError(code, message); };
 /** AI · 장소 API 오류를 사용자에게 보일 오류로 바꾼다 */
-const outside = (e) => (e instanceof AppError ? e : new AppError(e instanceof AiError ? 'ai' : e instanceof P.PlacesError || e instanceof H.HotelsError ? 'places' : 'server', e.message));
+const outside = (e) => (e instanceof AppError ? e : new AppError(e instanceof AiError ? 'ai' : e instanceof P.PlacesError || e instanceof H.HotelsError || e instanceof G.GeoError ? 'places' : 'server', e.message));
 
 /* ---------- 방 · 참여자 ---------- */
 
@@ -250,16 +251,32 @@ async function more(room, p, { stage }) {
 /** 04 Agent가 정리한 내 조건: 질문지 답변과 대화를 대리인 Agent가 조건 목록으로 정리한다 */
 async function summarize(room, p, { stage }) {
   const { sk, ps, st } = inputStage(room, p, stage);
-  const recap = st.questions.filter((q) => ps.answers[q.key]).map((q) => {
+  // 질문지에서 고른 답을 하나씩 넘긴다. "상관없어요"로 답한 질문은 조건이 아니므로 넘기지 않는다
+  const recap = st.questions.flatMap((q) => {
     const a = ps.answers[q.key];
-    return { q: q.q, a: a.none ? q.none : [...(a.values || []), ...(a.customs || [])].join(', ') };
+    return !a || a.none ? [] : [...(a.values || []), ...(a.customs || [])].filter(Boolean).map((v) => ({ q: q.q, a: v }));
   });
   let found;
   try { found = await A.extractConditions({ name: p.name, stage: sk, context: context(room, sk), recap, chat: ps.chat }); } catch (e) { throw outside(e); }
+  // 질문지에서 고른 답은 내 조건에 반드시 나와야 한다. AI가 정리하면서 빠뜨린 답은 고른 말 그대로 조건으로 넣는다
+  // (AI가 "당연한 답"이라며 빼는 일이 있었다. 넣을지 말지는 AI가 아니라 사용자가 고른 것으로 정한다)
+  const flat = (s) => String(s || '').replace(/s+/g, '');
+  const covers = (f, i) => {
+    const text = flat(recap[i].a);
+    const label = flat(f.limit ? limitLabel(f.limit) : f.label);
+    return f.from === i || (label.length >= 2 && (text.includes(label) || label.includes(text)));
+  };
+  const ordered = [];
+  recap.forEach((r, i) => {
+    const mine = found.filter((f) => f.from === i);
+    if (mine.length) ordered.push(...mine);
+    else if (!found.some((f) => covers(f, i))) ordered.push({ label: r.a.slice(0, 40), type: 'want', limit: null });
+  });
+  ordered.push(...found.filter((f) => !(f.from >= 0 && f.from < recap.length)));
   const old = new Map(ps.conds.map((c) => [c.label, c]));
   const seen = new Set();
   ps.conds = [];
-  for (const f of found) {
+  for (const f of ordered) {
     const label = f.limit ? limitLabel(f.limit) : f.label;
     if (seen.has(label)) continue;
     seen.add(label);
@@ -334,17 +351,30 @@ function maybeStart(room) {
 
 async function findCandidates(room, sk, conds) {
   if (sk === 'dest') {
-    if (room.originPlace === undefined) room.originPlace = await P.findPlace(room.origin);
+    // 지명의 위치는 OpenStreetMap에 묻는다 (geo.js). 여행지 단계에는 평점 · 가격이 필요 없으므로
+    // Google Places의 하루 한도는 숙소 · 음식점 검색에 남겨 둔다. OpenStreetMap에서 못 찾았을 때만 Google Places에 묻는다
+    const errors = [];
+    const locate = async (query, opts) => {
+      try { const hit = await G.findPlace(query, opts); if (hit) return hit; } catch (e) { errors.push(e); }
+      try { return await P.findPlace(query); } catch (e) { errors.push(e); return null; }
+    };
+    const origin = room.originPlace === undefined ? locate(room.origin, { any: true }) : null; // AI가 여행지를 고르는 동안 함께 찾는다
     const proposed = await A.proposeDestinations({ origin: room.origin, conds, count: DEST_COUNT });
-    // AI가 제안한 여행지가 실제로 있는 곳인지 지도에서 확인하고, 위치와 대표 명소를 붙인다
+    if (origin) {
+      const o = await origin;
+      if (o || !errors.length) room.originPlace = o; // 오류로 못 찾았으면 다음에 다시 찾는다
+    }
+    const from = room.originPlace?.location;
+    // AI가 제안한 여행지가 실제로 있는 곳인지 지도에서 확인하고 위치를 붙인다
     const found = await Promise.all(proposed.map(async (d) => {
-      const place = await P.findPlace(d.query);
+      const place = await locate(d.query);
       if (!place?.location) return null;
-      const spots = await P.attractions(d.name, place.location).catch(() => []);
-      return { ...place, name: String(d.name).trim().slice(0, 20), stage: 'dest', distanceKm: P.distanceKm(room.originPlace?.location, place.location), attractions: spots };
+      return { ...place, name: String(d.name).trim().slice(0, 20), stage: 'dest', distanceKm: P.distanceKm(from, place.location) };
     }));
     const uniq = new Map();
     for (const c of found) if (c && !uniq.has(c.id) && c.id !== room.originPlace?.id) uniq.set(c.id, c);
+    // 지도가 응답하지 않아 한 곳도 확인하지 못했으면, 후보가 없다고 하지 않고 그 오류를 알린다
+    if (!uniq.size && errors.length) throw errors[0];
     return [...uniq.values()].slice(0, DEST_COUNT);
   }
   const dest = room.picked.dest;
@@ -352,7 +382,24 @@ async function findCandidates(room, sk, conds) {
   const queries = await A.planSearch({ stage: sk, dest: dest.name, stay: stay?.name, conds });
   // 음식점은 정해진 숙소 근처에서, 숙소는 여행지 전체에서 찾는다
   const center = stay?.location || dest.location;
-  const priced = sk === 'stay' && H.hotelsReady() && room.trip;
+  let priced = sk === 'stay' && H.hotelsReady() && !!room.trip;
+  // 여행지 안인가: 여행지의 행정 구역 경계(OpenStreetMap)를 알면 그 안인지로, 모르면 중심에서의 거리로 가른다
+  const inDest = (c, km = REGION_KM) => (dest.area ? G.inArea(dest.area, c.location) : P.distanceKm(center, c.location) <= km);
+  if (priced) {
+    // 숙소는 Google 호텔에서만 찾는다. 이름 · 좌표 · 요금 · 평점 · 시설이 모두 거기에 있어서 Google Places를 부를 필요가 없다
+    // (Google Places의 하루 한도는 음식점 검색에 남겨 둔다)
+    const trip = { checkIn: room.trip.checkIn, nights: room.trip.nights, adults: adultsOf(room) };
+    try {
+      const stays = (await H.searchStays({ queries, ...trip })).filter((c) => inDest(c));
+      if (stays.length >= 3) { room.stayPriced = true; return stays.slice(0, PLACE_COUNT); }
+    } catch (e) {
+      if (!(e instanceof H.HotelsError)) throw e;
+      // Google 호텔을 못 쓰면(월 한도 등) 지도 검색으로 대신한다. 요금은 없으므로 요금 조건은 미확인이 된다
+      console.warn(`[stay] Google 호텔을 쓰지 못해 Google Places로 숙소를 찾아요: ${e.message}`);
+      priced = false;
+    }
+    // 여행지 안의 숙소가 3곳이 안 되면 아래에서 지도 검색 결과와 합친다
+  }
   const pool = await P.searchPlaces(sk, queries, center, stay?.location ? 8000 : 25000, priced ? STAY_POOL : sk === 'stay' ? PLACE_COUNT + 6 : PLACE_COUNT);
   // 해외에서는 가격대가 현지 통화로 내려온다. 실제 환율로 환산한 금액을 붙여 원화 예산 조건과 대조할 수 있게 한다
   await F.attachHome(pool);
@@ -363,7 +410,7 @@ async function findCandidates(room, sk, conds) {
   // 그때는 지도 검색 결과가 퍼져 있는 범위까지를 여행지로 본다 (섬이나 넓은 휴양지는 숙소가 중심에서 멀다)
   const named = pool.some((c) => c.address && c.address.includes(dest.name));
   const reach = named ? REGION_KM : Math.max(REGION_KM, ...pool.map((c) => P.distanceKm(center, c.location) ?? 0));
-  const inRegion = (c) => (c.address && c.address.includes(dest.name)) || P.distanceKm(center, c.location) <= reach;
+  const inRegion = (c) => (c.address && c.address.includes(dest.name)) || inDest(c, reach);
   const settle = (list, all) => (list.length >= 3 ? list : all).slice(0, PLACE_COUNT); // 너무 적게 남으면 걸러 내지 않는다
   if (!priced) return settle(pool.filter(inRegion), pool);
 

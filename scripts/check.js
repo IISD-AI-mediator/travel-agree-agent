@@ -1,10 +1,11 @@
 // 실제 키로 연결을 점검한다.  실행: npm run check   (다른 AI를 시험하려면 AI_PROVIDER=openai npm run check)
-// AI 한 번, Google Places 세 번, 조건 검증 한 번, 숙박 요금 조회(SerpApi) 한 번을 실제로 호출하므로 소액의 사용량이 발생한다.
+// AI 한 번, OpenStreetMap 한 번, Google Places 두 번, 조건 검증 한 번, 숙박 요금 조회(SerpApi) 한 번을 실제로 호출하므로 소액의 사용량이 발생한다.
 import { setupStatus } from '../server/rooms.js';
 import * as A from '../server/agents.js';
 import * as P from '../server/places.js';
 import * as H from '../server/hotels.js';
 import * as F from '../server/fx.js';
+import * as G from '../server/geo.js';
 
 const su = setupStatus();
 console.log(`AI:          ${su.aiText}`);
@@ -25,14 +26,16 @@ if (su.ai) {
   });
 } else { failed = true; console.log('✗ AI 키가 없어 AI 점검을 건너뜁니다.\n'); }
 
+// 여행지의 위치는 OpenStreetMap에서 찾는다 (키 없음). Google Places의 하루 한도는 숙소 · 음식점 검색에 쓴다
+let dest = null;
+await step('OpenStreetMap — 여행지 찾기 (강릉)', async () => {
+  dest = await G.findPlace('강원특별자치도 강릉시');
+  if (!dest) throw new Error('결과가 없어요.');
+  destPlace = dest;
+  return `${dest.name} · ${dest.address} · (${dest.location.lat.toFixed(3)}, ${dest.location.lng.toFixed(3)})`;
+});
+
 if (su.places) {
-  let dest = null;
-  await step('Google Places — 여행지 찾기 (강릉)', async () => {
-    dest = await P.findPlace('강원특별자치도 강릉시');
-    if (!dest) throw new Error('결과가 없어요.');
-    destPlace = dest;
-    return `${dest.name} · ${dest.address} · (${dest.location.lat.toFixed(3)}, ${dest.location.lng.toFixed(3)})`;
-  });
   if (dest) {
     await step('Google Places — 음식점 찾기 (강릉 맛집)', async () => {
       cands = await P.searchPlaces('food', ['강릉 맛집'], dest.location, 20000, 3);
@@ -53,7 +56,7 @@ if (su.ai && cands.length) {
   });
 }
 
-// 숙박 요금: Google 호텔에서 2주 뒤 1박 요금을 조회하고, Google Places 숙소 후보와 얼마나 맞는지 본다
+// 숙소: Google 호텔에서 2주 뒤 1박 요금과 함께 숙소를 받아, 여행지 안에 있는 곳을 고른다 (숙소 단계는 Google Places를 쓰지 않는다)
 if (su.hotels) {
   const checkIn = H.addDays(new Date().toISOString().slice(0, 10), 14);
   const won = (n) => `${n.toLocaleString('ko-KR')}원`;
@@ -64,13 +67,13 @@ if (su.hotels) {
     if (!priced.length) throw new Error(`숙소 ${props.length}곳을 받았지만 요금이 하나도 없어요.`);
     return [`숙소 ${props.length}곳 중 ${priced.length}곳에 요금`, ...priced.slice(0, 4).map((p) => `${p.name} · 1박 ${won(p.perNight)}`)].join('\n  ');
   });
-  if (su.places && destPlace) {
-    await step('숙박 요금 — Google Places 숙소 후보에 요금 붙이기', async () => {
-      const pool = await P.searchPlaces('stay', ['강릉 호텔'], destPlace.location, 25000, 24);
+  if (destPlace) {
+    await step('숙소 후보 — Google 호텔의 숙소 중 강릉 안에 있는 곳 고르기', async () => {
       // 위 조회와 같은 요청이라 다시 과금되지 않는다
-      const { priced: n, extra } = await H.attachPrices(pool, { queries: ['강릉 호텔'], checkIn, nights: 1, adults: 2 });
-      if (!n && !extra.length) throw new Error(`후보 ${pool.length}곳 중 요금이 붙은 곳이 없어요. 이름 · 좌표 맞추기를 손봐야 해요.`);
-      return [`Google Places 후보 ${pool.length}곳 중 ${n}곳에 요금이 붙었고, Google 호텔에만 있는 요금 확인된 숙소가 ${extra.length}곳 더 있어요`, ...pool.filter((c) => c.stayPrice).slice(0, 4).map((c) => `${c.name} · 1박 ${won(c.stayPrice.perNight)}`)].join('\n  ');
+      const stays = await H.searchStays({ queries: ['강릉 호텔'], checkIn, nights: 1, adults: 2 });
+      const inside = stays.filter((s) => (destPlace.area ? G.inArea(destPlace.area, s.location) : P.distanceKm(destPlace.location, s.location) <= 12));
+      if (inside.length < 3) throw new Error(`요금이 있는 숙소 ${stays.length}곳 중 강릉 안에 있는 곳이 ${inside.length}곳뿐이에요.`);
+      return [`요금이 있는 숙소 ${stays.length}곳 중 ${inside.length}곳이 강릉 안 (${destPlace.area ? '행정 구역 경계로 확인' : '중심에서 12km 안'})`, ...inside.slice(0, 4).map((s) => `${s.name} · 1박 ${won(s.stayPrice.perNight)}`)].join('\n  ');
     });
   }
 } else { console.log('– 숙박 요금 키(SERPAPI_API_KEY)가 없어 요금 점검을 건너뜁니다. 숙소 요금 조건은 미확인으로 남아요.\n'); }

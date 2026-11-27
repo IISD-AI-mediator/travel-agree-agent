@@ -33,7 +33,6 @@ export function candView(room, sk, id, checkConds = []) {
   if (sk === 'dest') {
     facts.push(['위치', c.address]);
     if (c.distanceKm != null) facts.push(['거리', `${room.origin}에서 직선거리 약 ${c.distanceKm}km`]);
-    if (c.attractions?.length) facts.push(['대표 명소', c.attractions.map((a) => a.name).slice(0, 5).join(', ')]);
   } else {
     if (c.type) facts.push(['유형', c.type]);
     if (c.address) facts.push(['주소', c.address]);
@@ -48,11 +47,16 @@ export function candView(room, sk, id, checkConds = []) {
     if (price(c)) facts.push(['가격대', homePrice(c) ? `${price(c)} (${homePrice(c)})` : price(c)]);
     const amen = [...new Set([...c.amenities, ...(c.hotelAmenities || [])])].slice(0, 10);
     if (amen.length) facts.push(['편의', amen.join(' · ')]);
+    const hi = c.hotelInfo;
+    if (hi?.locationRating) facts.push(['위치 평점', `${hi.locationRating} / 5`]);
+    if (hi?.topics?.length) facts.push(['리뷰에서', hi.topics.slice(0, 4).map((t) => `${t.name} 긍정 ${t.pos} · 부정 ${t.neg}`).join(', ')]);
+    if (hi?.nearby?.length) facts.push(['주변', hi.nearby.slice(0, 3).join(', ')]);
+    if (hi?.checkIn || hi?.checkOut) facts.push(['체크인', [hi.checkIn, hi.checkOut && `체크아웃 ${hi.checkOut}`].filter(Boolean).join(' · ')]);
   }
   return {
     id: c.id, name: c.name, sub: bits.filter(Boolean).join(' · '), blurb: c.summary || null,
     facts, mapsUri: c.mapsUri || null,
-    src: c.source === 'hotels' ? 'Google 호텔' : 'Google Maps',
+    src: c.source === 'hotels' ? 'Google 호텔' : c.source === 'osm' ? '© OpenStreetMap' : 'Google Maps',
     priceNote: c.stayPrice ? '요금 · Google 호텔, 조회 시점 최저가'
       : c.priceHome ? `원화 환산 · ${fmtDay(c.priceHome.date)} 환율 (ExchangeRate-API)` : null,
     checks: checkConds.map((k) => ({ label: k.label, status: E.stat(st.matrix, k, c), basis: E.cellOf(st.matrix, k, c)?.basis || '' })),

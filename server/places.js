@@ -1,5 +1,5 @@
 // Google Places API (New) — 실제 장소 데이터
-// 여행지 확인, 대표 명소, 숙소, 음식점을 모두 Text Search로 가져온다.
+// 숙소와 음식점을 Text Search로 가져온다. 여행지의 위치는 OpenStreetMap에 묻고(geo.js), 거기서 못 찾았을 때만 여기서 찾는다.
 // 문서: https://developers.google.com/maps/documentation/places/web-service/text-search
 
 import './env.js';
@@ -119,18 +119,10 @@ export function distanceKm(a, b) {
 
 const open = (p) => !p.businessStatus || p.businessStatus === 'OPERATIONAL';
 
-/** 이름으로 장소 한 곳을 찾는다 (출발지, 여행지 확인용) */
+/** 이름으로 장소 한 곳을 찾는다 (출발지 · 여행지를 OpenStreetMap에서 못 찾았을 때) */
 export async function findPlace(query) {
   const places = await searchText({ textQuery: query, pageSize: 1 }, BASIC);
   return places[0] ? toCand(places[0], 'dest') : null;
-}
-
-/** 여행지의 대표 명소 몇 곳 (여행지 조건 검증의 근거) */
-export async function attractions(destName, center) {
-  const body = { textQuery: `${destName} 가볼만한곳`, pageSize: 6, includedType: 'tourist_attraction' };
-  if (center) body.locationBias = { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 30000 } };
-  const places = await searchText(body, RATED);
-  return places.filter(open).map((p) => ({ name: p.displayName?.text || '', type: p.primaryTypeDisplayName?.text || '', rating: p.rating ?? null, ratingCount: p.userRatingCount ?? null }));
 }
 
 /**
@@ -178,8 +170,16 @@ export function forAi(c) {
   }
   if (c.hotelClass) out.호텔등급 = `${c.hotelClass}성급`;
   if (c.hotelAmenities?.length) out.숙소시설 = c.hotelAmenities;
+  const hi = c.hotelInfo;
+  if (hi) {
+    if (hi.missing?.length) out.없는_시설 = hi.missing;
+    if (hi.locationRating) out.위치_평점 = `${hi.locationRating} / 5`;
+    // Google 호텔이 손님 리뷰를 주제별로 센 것
+    if (hi.topics?.length) out.리뷰_주제 = hi.topics.map((t) => `${t.name}: 언급 ${t.total}건 (긍정 ${t.pos}, 부정 ${t.neg})`);
+    if (hi.nearby?.length) out.주변 = hi.nearby;
+    if (hi.checkIn || hi.checkOut) out.체크인_체크아웃 = [hi.checkIn && `체크인 ${hi.checkIn}`, hi.checkOut && `체크아웃 ${hi.checkOut}`].filter(Boolean).join(', ');
+  }
   if (c.distanceKm != null) out.출발지에서_직선거리_km = c.distanceKm;
-  if (c.attractions?.length) out.대표명소 = c.attractions.map((a) => `${a.name}${a.type ? ` (${a.type})` : ''}`);
   if (c.reviews?.length) out.리뷰발췌 = c.reviews;
   return out;
 }

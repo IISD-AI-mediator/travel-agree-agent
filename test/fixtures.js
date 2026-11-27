@@ -37,6 +37,7 @@ for (const d of DESTS) {
   );
 }
 const ATTR = new Map([...DESTS, ...PLACES].map((x) => [x.id, x]));
+for (const d of DESTS) ATTR.set(`osm:${d.id}`, d); // 여행지는 OpenStreetMap에서 찾으므로 후보 id가 osm:으로 시작한다
 
 const raw = (x, lat, lng) => ({
   id: x.id, displayName: { text: x.name }, formattedAddress: `${x.dest || x.name} 어딘가`,
@@ -68,12 +69,21 @@ export function hotelsMock(calls) {
   };
 }
 
+/** 가짜 OpenStreetMap(Nominatim): 요청 파라미터를 받아 결과 배열을 돌려준다. 출발지와 여행지의 위치만 안다 */
+export function geoMock(calls) {
+  return async (params) => {
+    calls?.push(params);
+    const q = params.q;
+    const hit = q === ORIGIN.name ? ORIGIN : DESTS.find((x) => q.includes(x.name));
+    return hit ? [{ osm_type: '', osm_id: hit.id, name: hit.name, display_name: `${hit.name}, 대한민국`, lat: String(hit.lat), lon: String(hit.lng), category: 'boundary', type: 'administrative', importance: 0.6 }] : [];
+  };
+}
+
 /** 가짜 Google Places: Text Search 요청 본문을 받아 places 배열을 돌려준다 */
 export function placesMock(calls) {
   return async (body) => {
     calls?.push(body);
     const q = body.textQuery;
-    if (body.includedType === 'tourist_attraction') return [{ id: `a-${q}`, displayName: { text: `${q.split(' ')[0]} 명소` }, primaryTypeDisplayName: { text: '관광 명소' }, rating: 4.5, userRatingCount: 900 }];
     if (body.includedType === 'lodging' || body.includedType === 'restaurant') {
       const d = DESTS.find((x) => q.startsWith(x.name));
       const pre = body.includedType === 'lodging' ? 's-' : 'f-';
@@ -128,8 +138,9 @@ export function aiMock(opts = {}) {
       return said >= 2 ? { reply: '조건을 정리해 드릴게요.', done: true } : { reply: said ? '더 알려주실 게 있나요?' : '어떤 조건이 있으세요?', done: false };
     }
     if (task === 'extractConditions') {
-      const text = [...p.recap.map((r) => r.a), ...p.chat.filter((m) => m.role === 'user').map((m) => m.text)].join(',');
-      return { conditions: parseConds(text).map((c) => ({ label: c.label, type: c.type, limit_name: c.limit?.name || '', limit_value: c.limit?.value ?? null, limit_unit: c.limit?.unit || '', limit_dir: c.limit?.dir || 'none', hint: 'none' })) };
+      // 질문지 답변은 번호(from)를 붙여, 대화에서 나온 조건은 -1로 돌려준다. opts.forget(답)이 true인 답은 빠뜨린다 (AI가 조건을 빼먹는 상황)
+      const parts = [...p.recap.map((r, i) => [opts.forget?.(r.a) ? '' : r.a, i]), [p.chat.filter((m) => m.role === 'user').map((m) => m.text).join(','), -1]];
+      return { conditions: parts.flatMap(([text, from]) => parseConds(text).map((c) => ({ label: c.label, type: c.type, limit_name: c.limit?.name || '', limit_value: c.limit?.value ?? null, limit_unit: c.limit?.unit || '', limit_dir: c.limit?.dir || 'none', hint: 'none', from }))) };
     }
     if (task === 'proposeDestinations') return { destinations: DESTS.map((d) => ({ name: d.name, query: `대한민국 ${d.name}` })) };
     if (task === 'planSearch') return { queries: [`${p.dest} ${p.stage === 'stay' ? '숙소' : '맛집'}`] };

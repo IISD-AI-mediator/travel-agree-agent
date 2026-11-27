@@ -10,16 +10,17 @@ const R = await import('../server/rooms.js');
 const { setAiMock } = await import('../server/ai.js');
 const { setPlacesMock, forAi } = await import('../server/places.js');
 const Fx = await import('../server/fx.js');
+const Geo = await import('../server/geo.js');
 const H = await import('../server/hotels.js');
 const { setHotelsMock } = H;
-const { aiMock, placesMock, hotelsMock, fixture } = await import('./fixtures.js');
+const { aiMock, placesMock, hotelsMock, geoMock, fixture } = await import('./fixtures.js');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
 const attr = (id) => fixture.ATTR.get(id);
 
-const use = (opts = {}) => { setAiMock(aiMock(opts)); setPlacesMock(placesMock(opts.placeCalls)); setHotelsMock(opts.priced ? hotelsMock(opts.hotelCalls) : null); };
+const use = (opts = {}) => { setAiMock(aiMock(opts)); setPlacesMock(placesMock(opts.placeCalls)); Geo.setGeoMock(geoMock(opts.geoCalls)); setHotelsMock(opts.priced ? hotelsMock(opts.hotelCalls) : null); };
 
 async function until(fn, ms = 4000) {
   const t = Date.now();
@@ -85,7 +86,8 @@ test('한 명이라도 원하지 않으면 일반 모드, 모두 원하면 파�
 test('질문지 · 대화 · 조건 정리 · 후보 탐색 · 검증 · 발언은 모두 AI Agent를 거친다', async () => {
   const calls = [];
   const placeCalls = [];
-  use({ calls, placeCalls });
+  const geoCalls = [];
+  use({ calls, placeCalls, geoCalls });
   const { room, parts: [a, b] } = await setup([{ name: '가', fighter: true }, { name: '나', fighter: true }]);
   assert.deepEqual(calls, ['designQuestions']);
   assert.equal(view(room, a).cur.questions.length, 3, '질문지는 질문 설계 Agent가 만든 것이다');
@@ -106,10 +108,11 @@ test('질문지 · 대화 · 조건 정리 · 후보 탐색 · 검증 · 발언�
   await until(() => room.results.dest || phase(room) === 'tie');
 
   for (const t of ['chatReply', 'extractConditions', 'proposeDestinations', 'verify', 'writeLines']) assert.ok(calls.includes(t), `${t} 호출`);
-  // 후보는 Google Places에서 확인한 실제 장소여야 한다: 여행지마다 위치 확인 + 대표 명소
-  assert.ok(placeCalls.some((c) => c.textQuery === '서울'), '출발지 위치를 찾는다');
-  assert.ok(placeCalls.filter((c) => c.includedType === 'tourist_attraction').length >= 5);
-  assert.ok(placeCalls.every((c) => c.languageCode === 'ko'));
+  // 후보는 지도에서 확인한 실제 장소여야 한다. 여행지의 위치는 OpenStreetMap에 묻고, Google Places는 쓰지 않는다 (하루 한도를 아낀다)
+  assert.ok(geoCalls.some((c) => c.q === '서울'), '출발지 위치를 찾는다');
+  assert.ok(geoCalls.length >= 6, '제안된 여행지마다 위치를 확인한다');
+  assert.equal(placeCalls.length, 0, '여행지 단계에서는 Google Places를 부르지 않는다');
+  assert.ok(room.stages.dest.pool.every((c) => c.id.startsWith('osm:') && c.source === 'osm'));
   const cand = view(room, a).lastFight ? room.stages.dest.pool[0] : room.stages.dest.pool[0];
   assert.ok(cand.distanceKm > 0 && cand.mapsUri);
   // 대리인의 발언은 AI가 쓴 글이다 (가짜 AI는 지시를 그대로 되돌려 준다)
@@ -237,7 +240,7 @@ test('조건 표시는 사용자가 직접 고른다: Agent가 짐작해서 미�
     if (task === 'extractConditions') out.conditions.forEach((c, i) => { c.hint = i === 0 ? 'must' : 'flex'; });
     return out;
   });
-  setPlacesMock(placesMock()); setHotelsMock(null);
+  setPlacesMock(placesMock()); setHotelsMock(null); Geo.setGeoMock(geoMock());
   const { room, parts: [a] } = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }]);
   await act(room, a, 'method', { stage: 'dest', method: 'quick' });
   await act(room, a, 'answer', { stage: 'dest', key: view(room, a).cur.questions[0].key, custom: 'avoid:비행기, want:바다' });
@@ -249,11 +252,37 @@ test('조건 표시는 사용자가 직접 고른다: Agent가 짐작해서 미�
   await act(room, a, 'submit', { stage: 'dest' });
 });
 
+test('질문지에서 고른 답은 AI가 빠뜨려도 내 조건에 반드시 나온다', async () => {
+  const pick = async (room, p, picks) => {
+    await act(room, p, 'method', { stage: 'dest', method: 'quick' });
+    const qs = view(room, p).cur.questions;
+    for (const [i, values] of picks.entries()) await act(room, p, 'answer', values ? { stage: 'dest', key: qs[i].key, values } : { stage: 'dest', key: qs[i].key, none: true });
+    await act(room, p, 'summarize', { stage: 'dest' });
+    return view(room, p).cur.my.conds.map((c) => c.label);
+  };
+  // AI가 "산·자연"을 빼먹는다 → 고른 말 그대로 조건이 된다. "상관없어요"로 답한 질문은 조건이 아니다
+  use({ forget: (a) => a === '산·자연' });
+  const one = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }]);
+  assert.deepEqual(await pick(one.room, one.parts[0], [['바다', '산·자연'], ['2시간'], null]), ['바다', '산·자연', '편도 이동 시간 2시간 이내']);
+  assert.deepEqual(await pick(one.room, one.parts[1], [null, null, null]), []);
+
+  // AI가 답 번호를 틀리게 적어도, 같은 말의 조건이 이미 있으면 겹쳐 넣지 않는다
+  const base = aiMock();
+  setAiMock(async (task, p) => {
+    const out = await base(task, p);
+    if (task === 'extractConditions') out.conditions.forEach((c) => { c.from = -1; });
+    return out;
+  });
+  const two = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }]);
+  assert.deepEqual(await pick(two.room, two.parts[0], [['바다'], ['2시간'], null]), ['바다', '편도 이동 시간 2시간 이내']);
+});
+
 /* ---------- 숙박 요금 ---------- */
 
 test('숙박 요금: Google 호텔에서 여행 날짜로 가져와 후보에 붙이고, 그 값으로 요금 조건을 검증한다', async () => {
   const hotelCalls = [];
-  use({ priced: true, hotelCalls });
+  const placeCalls = [];
+  use({ priced: true, hotelCalls, placeCalls });
   assert.ok(R.setupStatus().hotels);
   assert.throws(() => R.createRoom({ title: '여행' }), /여행 날짜/, '요금을 조회하려면 날짜가 있어야 한다');
   assert.throws(() => R.createRoom({ title: '여행', trip: { checkIn: '2020-01-01', nights: 1 } }), /오늘 이후/);
@@ -278,16 +307,15 @@ test('숙박 요금: Google 호텔에서 여행 날짜로 가져와 후보에 �
   assert.ok(call.q.startsWith(room.picked.dest.name));
   assert.deepEqual([call.check_in_date, call.check_out_date, call.adults, call.currency], [checkIn, H.addDays(checkIn, 2), '2', 'KRW']);
 
-  // 후보: Google 호텔에 있는 숙소에만 요금이 붙고, 요금이 확인된 곳이 앞에 온다
+  // 후보: 숙소는 Google 호텔에서만 찾는다. Google Places는 부르지 않는다 (하루 한도를 음식점 검색에 남겨 둔다)
+  assert.equal(placeCalls.length, 0, '여행지 · 숙소 단계에서 Google Places를 부르지 않는다');
   const pool = room.stages.stay.pool;
   const of = (word) => pool.find((c) => c.name.includes(word));
+  assert.ok(pool.length >= 4 && pool.every((c) => c.id.startsWith('gh:') && c.source === 'hotels' && c.stayPrice), '모든 후보에 요금이 있다');
   assert.deepEqual(of('바다호텔').stayPrice, { perNight: 130000, total: 260000, nights: 2, adults: 2, checkIn, checkOut: H.addDays(checkIn, 2), currency: 'KRW' });
-  assert.equal(of('비밀리조트').stayPrice, undefined, '요금을 찾지 못한 곳에 값을 지어내지 않는다');
-  assert.equal(pool.indexOf(of('비밀리조트')), pool.length - 1);
-  // Google 호텔에만 있는 숙소도 요금과 함께 후보가 된다
-  assert.ok(of('호텔온리').id.startsWith('gh:') && of('호텔온리').stayPrice.perNight === 70000);
-  assert.ok(pool.indexOf(of('호텔온리')) > pool.indexOf(of('게스트하우스')), '양쪽에 다 있는 곳이 먼저');
-  assert.equal(of('이웃도시'), undefined, '주소로 확인할 수 없고 여행지 중심에서 먼 숙소는 후보에 넣지 않는다');
+  assert.equal(of('비밀리조트'), undefined, 'Google 호텔에 없는(요금을 알 수 없는) 숙소는 후보가 아니다');
+  assert.ok(of('호텔온리').stayPrice.perNight === 70000);
+  assert.equal(of('이웃도시'), undefined, '여행지의 경계를 모르면 중심에서 먼 숙소는 후보에 넣지 않는다');
   assert.ok(of('바다호텔').hotelAmenities.includes('조식'));
 
   // 검증: 붙은 요금으로 한도를 판정한다
@@ -298,11 +326,36 @@ test('숙박 요금: Google 호텔에서 여행 날짜로 가져와 후보에 �
   assert.ok(pension.facts.some(([k, v]) => k === '1박 요금' && v.includes('95,000원') && v.includes('성인 2명')));
   assert.ok(pension.facts.some(([k, v]) => k === '2박 합계' && v.includes('190,000원')));
   assert.ok(pension.sub.includes('1박 95,000원') && pension.priceNote);
-  const resort = list.find((x) => x.name.includes('비밀리조트'));
-  assert.equal(resort.checks[0].status, 'unknown');
-  assert.ok(resort.facts.some(([k, v]) => k === '1박 요금' && v.includes('찾지 못했어요')) && !resort.priceNote);
   const only = list.find((x) => x.name.includes('호텔온리'));
   assert.ok(only && only.src === 'Google 호텔' && only.checks[0].status === 'ok' && only.sub.includes('★ 4.1 (80)'));
+});
+
+test('숙소 지역: 여행지의 경계(OpenStreetMap)를 알면 그 안인지로 가른다', async () => {
+  const box = (w, s, e, n) => [[w, s], [e, s], [e, n], [w, n], [w, s]];
+  const city = { type: 'Polygon', coordinates: [box(128.8, 37.7, 129.0, 37.9), box(128.88, 37.78, 128.92, 37.82)] }; // 가운데에 구멍
+  const at = (lat, lng) => ({ lat, lng });
+  assert.equal(Geo.inArea(city, at(37.75, 128.85)), true, '경계 안');
+  assert.equal(Geo.inArea(city, at(37.75, 129.005)), true, '경계 바로 밖(약 400m): 바닷가 숙소가 경계선에 걸리므로 안으로 본다');
+  assert.equal(Geo.inArea(city, at(37.75, 129.05)), false, '경계에서 4km 밖');
+  assert.equal(Geo.inArea(city, at(37.8, 128.9)), false, '구멍 한가운데(경계에서 2km 넘게 안쪽)');
+  assert.equal(Geo.inArea({ type: 'MultiPolygon', coordinates: [[box(0, 0, 1, 1)], [box(128.8, 37.7, 129.0, 37.9)]] }, at(37.75, 128.85)), true, '섬처럼 여러 조각');
+  assert.equal(Geo.inArea(null, at(37.75, 128.85)), false);
+
+  // 흐름: 경계가 남북으로 긴 여행지 → 중심에서 22km 떨어진 숙소도 경계 안이면 후보가 된다 (거리만으로는 빠졌을 곳)
+  use({ priced: true });
+  Geo.setGeoMock(async (p) => (await geoMock()(p)).map((h) => ({ ...h, geojson: { type: 'Polygon', coordinates: [box(Number(h.lon) - 0.05, Number(h.lat) - 0.05, Number(h.lon) + 0.05, Number(h.lat) + 0.25)] } })));
+  const checkIn = H.addDays(new Date().toISOString().slice(0, 10), 20);
+  const { room, parts: [a, b] } = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }], { checkIn, nights: 1 });
+  await act(room, a, 'close');
+  for (const p of [a, b]) await answer(room, p, 'dest', 'want:바다');
+  await until(() => phase(room) === 'pick');
+  const d = view(room, a).cur.pick.cands[0];
+  assert.equal(JSON.stringify(view(room, a)).includes('coordinates'), false, '경계 모양은 화면으로 보내지 않는다');
+  for (const p of [a, b]) await act(room, p, 'picks', { ids: [d.id] });
+  for (const p of [a, b]) await act(room, p, 'ack', { stage: 'dest' });
+  for (const p of [a, b]) await answer(room, p, 'stay', '');
+  await until(() => phase(room) === 'pick');
+  assert.ok(room.stages.stay.pool.some((c) => c.name.includes('이웃도시')), '경계 안이면 멀어도 후보');
 });
 
 test('숙박 요금 맞추기: 이름과 좌표가 맞는 숙소에만 요금을 붙인다', async () => {
@@ -334,6 +387,56 @@ test('숙박 요금 맞추기: 이름과 좌표가 맞는 숙소에만 요금을
   setHotelsMock(null);
 });
 
+/* ---------- 여행지 위치 찾기 (OpenStreetMap) ---------- */
+
+test('여행지 위치: 지역을 고르고, 시설만 나오면 시 · 군 이름으로 다시 찾는다', async () => {
+  const hit = (name, category, lat, lon, importance = 0.5) => ({ osm_type: 'relation', osm_id: name, name, display_name: `${name}, 강원특별자치도, 25440, 대한민국`, lat: String(lat), lon: String(lon), category, type: 'x', importance });
+  const asked = [];
+  Geo.setGeoMock(async (p) => {
+    asked.push(p);
+    if (p.q === '강원특별자치도 강릉시') return [hit('강릉역', 'railway', 37.76, 128.9), hit('강릉시', 'boundary', 37.75, 128.88)];
+    if (p.q === '전라남도 여수시') return [hit('여수시공영주차장', 'amenity', 34.78, 127.65)];
+    if (p.q === '여수시' && p.featureType === 'settlement') return [hit('여수리', 'place', 34.65, 126.61, 0.15), hit('여수시', 'boundary', 34.75, 127.66, 0.53)];
+    if (p.q === '경기도 광주시') return [hit('광주시청', 'office', 37.43, 127.26)];
+    if (p.q === '광주시' && p.featureType === 'settlement') return [hit('광주광역시', 'boundary', 35.16, 126.85, 0.6)];
+    if (p.q === '서울역' && !p.featureType) return [hit('서울역', 'railway', 37.55, 126.97)];
+    return [];
+  });
+  const gn = await Geo.findPlace('강원특별자치도 강릉시');
+  assert.deepEqual([gn.name, gn.address, gn.id, gn.source], ['강릉시', '대한민국 강원특별자치도 강릉시', 'osm:relation강릉시', 'osm'], '역이 먼저 나와도 지역을 고르고, 주소는 큰 곳부터 적는다');
+  assert.ok(gn.mapsUri.includes(encodeURIComponent('강원특별자치도 강릉시')));
+  assert.equal((await Geo.findPlace('전라남도 여수시')).name, '여수시', '시설만 나오면 마지막 낱말로 다시 찾고, 이름만 같은 작은 마을은 받지 않는다');
+  assert.equal(await Geo.findPlace('경기도 광주시'), null, '다시 찾은 곳이 첫 결과와 멀면 다른 곳이므로 받지 않는다');
+  assert.equal(await Geo.findPlace('서울역'), null);
+  assert.equal((await Geo.findPlace('서울역', { any: true })).name, '서울역', '출발지는 역이나 건물이어도 된다');
+  assert.equal(await Geo.findPlace('없는곳'), null);
+  Geo.setGeoMock(null);
+});
+
+test('여행지 위치: OpenStreetMap에서 못 찾으면 Google Places에 묻고, 둘 다 실패하면 오류를 알린다', async () => {
+  const placeCalls = [];
+  use({ placeCalls });
+  Geo.setGeoMock(async (p) => ((await geoMock()(p)).filter((h) => h.name !== '부산'))); // 부산만 못 찾는다
+  const a = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }]);
+  await act(a.room, a.parts[0], 'close');
+  for (const p of a.parts) await answer(a.room, p, 'dest', '');
+  await until(() => phase(a.room) === 'pick');
+  const pool = a.room.stages.dest.pool;
+  assert.equal(pool.find((c) => c.name === '부산').id, 'd-bs', '부산은 Google Places에서 찾았다');
+  assert.ok(pool.filter((c) => c.id.startsWith('osm:')).length >= 4);
+  assert.deepEqual(placeCalls.map((c) => c.textQuery), ['대한민국 부산'], '못 찾은 곳만 Google Places에 묻는다');
+
+  // 지도가 둘 다 응답하지 않으면 "후보가 없다"가 아니라 오류로 멈춘다
+  use();
+  Geo.setGeoMock(async () => { throw new Geo.GeoError('지도(OpenStreetMap)에 연결하지 못했어요.'); });
+  setPlacesMock(async () => { throw new Error('Google Places 오류'); });
+  const b = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }]);
+  await act(b.room, b.parts[0], 'close');
+  for (const p of b.parts) await answer(b.room, p, 'dest', '');
+  await until(() => b.room.stages.dest.error);
+  assert.match(b.room.stages.dest.error.message || String(b.room.stages.dest.error), /OpenStreetMap/);
+});
+
 /* ---------- 해외 여행지 ---------- */
 
 test('해외: 현지 통화 가격대는 실제 환율로 환산해 붙이고, 환율을 못 받으면 값을 지어내지 않는다', async () => {
@@ -357,8 +460,9 @@ test('해외: 현지 통화 가격대는 실제 환율로 환산해 붙이고, �
   Fx.setFxMock(null);
 });
 
-test('해외: 주소가 현지 표기여도 숙소를 찾고, 음식점 가격대를 원화로 환산해 보여 준다', async () => {
+test('해외: Google 호텔을 못 쓰면 지도 검색으로 숙소를 찾고(주소가 현지 표기여도), 음식점 가격대를 원화로 환산해 보여 준다', async () => {
   use({ priced: true });
+  setHotelsMock(async () => { throw new H.HotelsError('SerpApi 사용 한도에 걸렸어요.'); }); // 월 한도를 다 쓴 상황
   Fx.setFxMock(async () => ({ rates: { JPY: 0.1068 }, date: '2026-11-27' }));
   // 해외 흉내: 주소에 여행지 이름이 없고, 숙소 한 곳은 중심에서 약 29km 떨어져 있고, 음식점 가격대는 엔화다
   const base = placesMock();
@@ -380,9 +484,8 @@ test('해외: 주소가 현지 표기여도 숙소를 찾고, 음식점 가격�
   await until(() => phase(room) === 'pick');
   const pool = room.stages.stay.pool;
   const of = (word) => pool.find((c) => c.name.includes(word));
-  assert.ok(of('바다호텔').stayPrice && of('호텔온리'), '주소로 가를 수 없어도 숙소 후보가 나온다');
-  assert.ok(pool.some((c) => c.id === `s-${room.picked.dest.name}-4`), '지도 검색에 나온 먼 숙소도 남는다');
-  assert.ok(of('이웃도시'), '주소로 가를 수 없으면 지도 검색 결과가 퍼진 범위까지를 여행지로 본다');
+  assert.ok(of('바다호텔') && !of('바다호텔').stayPrice && !room.stayPriced, 'Google 호텔이 실패해도 숙소 후보는 나오고, 요금은 지어내지 않는다');
+  assert.ok(pool.some((c) => c.id === `s-${room.picked.dest.name}-4`), '주소로 가를 수 없으면 지도 검색 결과가 퍼진 범위까지를 여행지로 본다');
   const s = view(room, a).cur.pick.cands[0].id;
   for (const p of [a, b]) await act(room, p, 'picks', { ids: [s] });
   for (const p of [a, b]) await act(room, p, 'ack', { stage: 'stay' });

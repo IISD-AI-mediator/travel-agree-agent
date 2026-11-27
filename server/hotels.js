@@ -79,9 +79,31 @@ export function amenityKo(text) {
   return `${free ? '무료 ' : ''}${ko}${paid ? ' (유료)' : ''}`;
 }
 
+const RIDE = { 'public transport': '대중교통', taxi: '택시', walking: '도보', driving: '차' };
+/** 평점 외에 조건 검증에 쓸 수 있는 정보: 위치 평점, 리뷰를 주제별로 센 것, 주변 명소까지의 이동 시간, 체크인 시간, 없는 시설 */
+function extraInfo(p) {
+  const topics = (Array.isArray(p.reviews_breakdown) ? p.reviews_breakdown : [])
+    .filter((t) => t?.name && Number(t.total_mentioned) >= 5)
+    .map((t) => ({ name: String(t.name), total: Number(t.total_mentioned), pos: Number(t.positive) || 0, neg: Number(t.negative) || 0 }))
+    .slice(0, 8);
+  const nearby = (Array.isArray(p.nearby_places) ? p.nearby_places : []).filter((n) => n?.name).slice(0, 4).map((n) => {
+    const t = Array.isArray(n.transportations) ? n.transportations[0] : null;
+    return t?.duration ? `${n.name} (${RIDE[String(t.type || '').toLowerCase()] || t.type || '이동'} ${t.duration})` : String(n.name);
+  });
+  const info = {
+    locationRating: Number.isFinite(p.location_rating) && p.location_rating > 0 ? Math.round(p.location_rating * 10) / 10 : null,
+    topics, nearby,
+    checkIn: typeof p.check_in_time === 'string' ? p.check_in_time : '',
+    checkOut: typeof p.check_out_time === 'string' ? p.check_out_time : '',
+    missing: Array.isArray(p.excluded_amenities) ? [...new Set(p.excluded_amenities.map(amenityKo))].slice(0, 10) : [],
+  };
+  return info.locationRating || topics.length || nearby.length || info.checkIn || info.missing.length ? info : null;
+}
+
 function toProp(p) {
   const g = p.gps_coordinates;
   return {
+    info: extraInfo(p),
     name: String(p.name || ''),
     location: g && Number.isFinite(g.latitude) && Number.isFinite(g.longitude) ? { lat: g.latitude, lng: g.longitude } : null,
     perNight: num(p.rate_per_night?.extracted_lowest),
@@ -108,12 +130,13 @@ function propToCand(prop, stayPrice) {
   return {
     id: `gh:${prop.token || norm(prop.name)}`, stage: 'stay', source: 'hotels',
     name: prop.name, address: '', location: prop.location,
-    type: KIND[prop.kind] || prop.kind || '숙소', types: [],
+    // Google 호텔은 펜션 · 모텔 · 게스트하우스도 모두 hotel로 내려 준다. 등급이 있을 때만 호텔이라고 적는다
+    type: prop.kind === 'vacation rental' ? KIND[prop.kind] : prop.hotelClass ? `${prop.hotelClass}성급 호텔` : '숙소', types: [],
     rating: prop.rating, ratingCount: prop.ratingCount, priceLevel: null, priceRange: null,
     summary: prop.description, website: prop.link,
     mapsUri: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(prop.name)}`,
     amenities: [], reviews: [], hours: [],
-    hotelAmenities: prop.amenities, hotelClass: prop.hotelClass, stayPrice,
+    hotelAmenities: prop.amenities, hotelClass: prop.hotelClass, hotelInfo: prop.info, stayPrice,
   };
 }
 
@@ -138,6 +161,28 @@ export async function searchHotels({ query, checkIn, nights = 1, adults = 2 }) {
   // 검색어가 숙소 한 곳과 딱 맞으면 목록 없이 그 숙소의 상세가 바로 온다
   const list = Array.isArray(data?.properties) ? data.properties : data?.name && data?.rate_per_night ? [data] : [];
   return list.map(toProp).filter((p) => p.name);
+}
+
+/**
+ * 숙소 후보를 Google 호텔에서만 만든다 (Google Places를 쓰지 않는다).
+ * 검색어마다 조회해 합치고, 여러 검색어에 걸린 곳 · 검색 순위가 높은 곳 · 평점이 좋은 곳을 앞에 둔다.
+ * 그 날짜에 요금이 나온 숙소만 돌려준다. 반환: 후보 배열 (Google Places 후보와 같은 모양, stayPrice 포함)
+ */
+export async function searchStays({ queries, checkIn, nights, adults }) {
+  const trip = { checkIn, nights, adults };
+  const lists = await Promise.all(queries.map((query) => searchHotels({ query, checkIn, nights, adults })));
+  const seen = new Map();
+  for (const list of lists) {
+    list.forEach((prop, order) => {
+      const key = prop.token || norm(prop.name);
+      const hit = seen.get(key);
+      if (hit) { hit.hits += 1; hit.order = Math.min(hit.order, order); } else seen.set(key, { prop, order, hits: 1 });
+    });
+  }
+  // 시설 목록이 있는 숙소를 조금 앞세운다. 정보가 거의 없는 숙소는 조건을 확인할 수 없어 "미확인"만 늘린다
+  const score = (x) => x.hits * 3 - x.order * 0.25 + (x.prop.ratingCount >= 20 ? (x.prop.rating || 0) : 0) + (x.prop.amenities.length >= 4 ? 1.5 : 0);
+  return [...seen.values()].filter((x) => x.prop.location).sort((a, b) => score(b) - score(a))
+    .map((x) => [x.prop, priceOf(x.prop, trip)]).filter(([, price]) => price).map(([prop, price]) => propToCand(prop, price));
 }
 
 /* ---------- Google Places 후보와 맞추기 ---------- */
@@ -198,6 +243,7 @@ export async function attachPrices(cands, { queries, checkIn, nights, adults }) 
     usedC.add(cand); usedP.add(prop);
     if (prop.amenities.length) cand.hotelAmenities = prop.amenities;
     if (prop.hotelClass) cand.hotelClass = prop.hotelClass;
+    if (prop.info) cand.hotelInfo = prop.info;
     const price = priceOf(prop, trip);
     if (!price) continue; // 그 날짜에 요금이 안 나온 곳 (만실 등)
     cand.stayPrice = price;
