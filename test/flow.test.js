@@ -1,0 +1,522 @@
+// 흐름 테스트: 서버를 띄우지 않고 방 로직을 직접 돌려 본다.  실행: npm test
+// AI와 장소 데이터는 가짜(test/fixtures.js)를 꽂는다. 여기서 검증하는 것은 진행 흐름과 조율 규칙이다.
+// 실제 AI · Google Places 연결은 `npm run check`로 확인한다.
+process.env.FIGHT_DELAY_MS = '1';
+process.env.COORD_DELAY_MS = '1';
+for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_MAPS_API_KEY', 'GOOGLE_PLACES_API_KEY', 'AI_PROVIDER', 'SERPAPI_API_KEY', 'SERPAPI_KEY']) process.env[k] = '';
+
+const assert = (await import('node:assert/strict')).default;
+const R = await import('../server/rooms.js');
+const { setAiMock } = await import('../server/ai.js');
+const { setPlacesMock } = await import('../server/places.js');
+const H = await import('../server/hotels.js');
+const { setHotelsMock } = H;
+const { aiMock, placesMock, hotelsMock, fixture } = await import('./fixtures.js');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+const attr = (id) => fixture.ATTR.get(id);
+
+const use = (opts = {}) => { setAiMock(aiMock(opts)); setPlacesMock(placesMock(opts.placeCalls)); setHotelsMock(opts.priced ? hotelsMock(opts.hotelCalls) : null); };
+
+async function until(fn, ms = 4000) {
+  const t = Date.now();
+  while (Date.now() - t < ms) { if (await fn()) return; await sleep(3); }
+  throw new Error('시간 안에 끝나지 않았어요');
+}
+
+/** 방을 만들고 참여자를 넣는다. 첫 사람이 방장 */
+async function setup(people, trip) {
+  const room = R.createRoom({ title: '테스트 여행', origin: '서울', trip });
+  const parts = people.map((x, i) => R.join(room, { name: x.name, password: '1234', wantFighter: x.fighter, hostKey: i === 0 ? room.hostKey : undefined }));
+  await until(() => room.stages.dest.questions);
+  return { room, parts };
+}
+const view = (room, p) => R.viewFor(room, p.id);
+const act = (room, p, type, body = {}) => R.act(room, p, type, body);
+const cur = (room) => room.stages[['dest', 'stay', 'food'][room.stageIdx]];
+const phase = (room) => cur(room).phase;
+
+/** 조건을 말하고(가짜 AI가 알아듣는 표기) 표시한 뒤 보낸다. levels: { 조건 이름에 든 말: 'must'|'flex' } */
+async function answer(room, p, stage, said, levels = {}, def = 'flex') {
+  await until(() => room.stages[stage].questions);
+  await act(room, p, 'method', { stage, method: 'quick' });
+  const qs = view(room, p).cur.questions;
+  await act(room, p, 'answer', said ? { stage, key: qs[0].key, custom: said } : { stage, key: qs[0].key, none: true });
+  await act(room, p, 'summarize', { stage });
+  for (const c of view(room, p).cur.my.conds) {
+    const hit = Object.keys(levels).find((k) => c.label.includes(k));
+    await act(room, p, 'level', { stage, condId: c.id, level: hit ? levels[hit] : def });
+  }
+  await act(room, p, 'submit', { stage });
+}
+
+/* ---------- 준비 ---------- */
+
+test('키가 없으면 방을 만들 수 없다 (규칙 기반으로 대신 돌아가지 않는다)', async () => {
+  setAiMock(null); setPlacesMock(null); setHotelsMock(null);
+  assert.equal(R.setupStatus().ready, false);
+  assert.throws(() => R.createRoom({ title: '여행' }), /AI 키가 없어요/);
+  setAiMock(aiMock());
+  assert.throws(() => R.createRoom({ title: '여행' }), /GOOGLE_MAPS_API_KEY/);
+});
+
+test('한 명이라도 원하지 않으면 일반 모드, 모두 원하면 파이터 모드', async () => {
+  use();
+  const a = await setup([{ name: '가', fighter: true }, { name: '나', fighter: false }, { name: '다', fighter: true }]);
+  assert.equal(view(a.room, a.parts[0]).room.mode, null, '마감 전에는 모드를 알 수 없다');
+  await assert.rejects(act(a.room, a.parts[1], 'close'), /방을 만든 사람/);
+  await act(a.room, a.parts[0], 'close');
+  assert.equal(a.room.mode, 'normal');
+  assert.ok(!JSON.stringify(view(a.room, a.parts[0]).room).includes('wantFighter'), '누가 원하지 않았는지는 전달되지 않는다');
+
+  const b = await setup([{ name: '가', fighter: true }, { name: '나', fighter: true }]);
+  await act(b.room, b.parts[0], 'close');
+  assert.equal(b.room.mode, 'fighter');
+  assert.throws(() => R.join(b.room, { name: '늦은사람', password: '1234', wantFighter: true }), /마감/);
+  assert.throws(() => R.join(b.room, { name: '가', password: '0000', wantFighter: true }), /비밀번호/);
+  assert.equal(R.join(b.room, { name: '가', password: '1234' }).id, b.parts[0].id);
+});
+
+/* ---------- AI가 하는 일 ---------- */
+
+test('질문지 · 대화 · 조건 정리 · 후보 탐색 · 검증 · 발언은 모두 AI Agent를 거친다', async () => {
+  const calls = [];
+  const placeCalls = [];
+  use({ calls, placeCalls });
+  const { room, parts: [a, b] } = await setup([{ name: '가', fighter: true }, { name: '나', fighter: true }]);
+  assert.deepEqual(calls, ['designQuestions']);
+  assert.equal(view(room, a).cur.questions.length, 3, '질문지는 질문 설계 Agent가 만든 것이다');
+
+  // 대화형: 대리인 Agent가 답하고, 다 들으면 정리하자고 한다
+  await act(room, a, 'method', { stage: 'dest', method: 'chat' });
+  assert.equal(view(room, a).cur.my.chat[0].role, 'agent');
+  await act(room, a, 'chat', { stage: 'dest', text: 'want:바다' });
+  await act(room, a, 'chat', { stage: 'dest', text: 'max:편도 이동 시간:3:시간' });
+  assert.ok(view(room, a).cur.my.chatDone);
+  await act(room, a, 'summarize', { stage: 'dest' });
+  assert.deepEqual(view(room, a).cur.my.conds.map((c) => c.label), ['바다', '편도 이동 시간 3시간 이내'], '숫자 한도는 이름·값·단위로 조합된다');
+  for (const c of view(room, a).cur.my.conds) await act(room, a, 'level', { stage: 'dest', condId: c.id, level: 'flex' });
+  await act(room, a, 'submit', { stage: 'dest' });
+  await answer(room, b, 'dest', 'want:역사');
+  await act(room, a, 'close');
+  for (const p of [a, b]) await act(room, p, 'persona', { intensity: 5, tone: 5 });
+  await until(() => room.results.dest || phase(room) === 'tie');
+
+  for (const t of ['chatReply', 'extractConditions', 'proposeDestinations', 'verify', 'writeLines']) assert.ok(calls.includes(t), `${t} 호출`);
+  // 후보는 Google Places에서 확인한 실제 장소여야 한다: 여행지마다 위치 확인 + 대표 명소
+  assert.ok(placeCalls.some((c) => c.textQuery === '서울'), '출발지 위치를 찾는다');
+  assert.ok(placeCalls.filter((c) => c.includedType === 'tourist_attraction').length >= 5);
+  assert.ok(placeCalls.every((c) => c.languageCode === 'ko'));
+  const cand = view(room, a).lastFight ? room.stages.dest.pool[0] : room.stages.dest.pool[0];
+  assert.ok(cand.distanceKm > 0 && cand.mapsUri);
+  // 대리인의 발언은 AI가 쓴 글이다 (가짜 AI는 지시를 그대로 되돌려 준다)
+  const agentMsgs = room.stages.dest.fight.msgs.filter((m) => m.kind === 'agent');
+  assert.ok(agentMsgs.length >= 3 && agentMsgs.every((m) => /강도5 말투5/.test(m.text)));
+});
+
+test('AI 호출이 실패하면 멈추고, 다시 시도하면 이어 간다', async () => {
+  let broken = 'designQuestions';
+  use({ fail: (task) => task === broken });
+  const room = R.createRoom({ title: '여행' });
+  const [a, b] = ['가', '나'].map((n, i) => R.join(room, { name: n, password: '1234', wantFighter: true, hostKey: i ? undefined : room.hostKey }));
+  await until(() => room.stages.dest.error);
+  assert.equal(view(room, a).cur.error.step, 'questions');
+  await assert.rejects(act(room, a, 'method', { stage: 'dest', method: 'quick' }), /질문을 준비/);
+  broken = null;
+  await act(room, a, 'retry');
+  await until(() => room.stages.dest.questions);
+
+  // 대화 중 실패: 보낸 말을 되돌려 다시 보낼 수 있게 한다
+  await act(room, a, 'method', { stage: 'dest', method: 'chat' });
+  broken = 'chatReply';
+  await assert.rejects(act(room, a, 'chat', { stage: 'dest', text: 'want:바다' }), /가짜 AI 오류/);
+  assert.equal(view(room, a).cur.my.chat.filter((m) => m.role === 'user').length, 0);
+  broken = null;
+  await act(room, a, 'chat', { stage: 'dest', text: 'want:바다' });
+  await act(room, a, 'summarize', { stage: 'dest' });
+  for (const c of view(room, a).cur.my.conds) await act(room, a, 'level', { stage: 'dest', condId: c.id, level: 'flex' });
+  await act(room, a, 'submit', { stage: 'dest' });
+  await answer(room, b, 'dest', 'want:산');
+  await act(room, a, 'close');
+  for (const p of [a, b]) await act(room, p, 'persona', { intensity: 5, tone: 5 });
+
+  // 검증 실패 → 다시 시도 → 싸움 중 발언 실패 → 다시 시도
+  broken = 'verify';
+  await until(() => room.stages.dest.error);
+  assert.equal(room.stages.dest.error.step, 'search');
+  assert.equal(phase(room), 'search');
+  broken = 'writeLines';
+  await act(room, a, 'retry');
+  await until(() => room.stages.dest.error?.step === 'fight');
+  assert.equal(room.stages.dest.fight.msgs.filter((m) => m.kind === 'agent').length, 0, '규칙 기반 문장으로 대신하지 않는다');
+  broken = null;
+  await act(room, b, 'retry');
+  await until(() => room.results.dest || phase(room) === 'tie');
+});
+
+/* ---------- 일반 모드 ---------- */
+
+test('일반 모드: 세 단계를 순서대로 정하고, 다른 사람의 조건은 보이지 않는다', async () => {
+  use();
+  const { room, parts: [a, b, c] } = await setup([{ name: '지은', fighter: false }, { name: '기욱', fighter: true }, { name: '하린', fighter: true }]);
+  // 입장 마감 전에도 여행지 의견은 바로 입력할 수 있다
+  await answer(room, a, 'dest', 'want:바다, max:편도 이동 시간:3:시간, avoid:비행기', { 시간: 'must', 비행기: 'must' });
+  await answer(room, b, 'dest', 'want:바다, want:휴양');
+  await act(room, a, 'close');
+  assert.equal(phase(room), 'collect', '모두 제출해야 조율을 시작한다');
+  await answer(room, c, 'dest', 'want:도시');
+  await until(() => phase(room) === 'pick');
+
+  const va = view(room, a);
+  assert.ok(va.cur.pick.cands.length >= 1 && va.cur.pick.cands.length <= 5);
+  assert.ok(!va.cur.pick.cands.some((x) => x.name === '제주'), '비행기 제외(꼭 지켜요)를 위반한 제주는 후보에 없다');
+  assert.ok(!JSON.stringify(view(room, b)).includes('비행기 제외'), '다른 사람의 조건은 전달되지 않는다');
+  assert.deepEqual(va.cur.pick.cands[0].checks.map((k) => k.label), ['바다', '편도 이동 시간 3시간 이내', '비행기 제외'], '내 조건의 검증 결과와 근거는 볼 수 있다');
+  assert.ok(va.cur.pick.cands[0].checks.every((k) => k.basis));
+
+  const ids = va.cur.pick.cands.map((x) => x.id);
+  await act(room, a, 'picks', { ids: [ids[0]] });
+  await act(room, b, 'picks', { ids: [ids[0], ids[1]] });
+  await act(room, c, 'picks', { ids: [ids[0]] });
+  assert.equal(room.results.dest.candId, ids[0], '선택 수가 가장 많은 후보로 다음 단계를 진행한다');
+  assert.equal(view(room, a).pending, 'dest');
+  for (const p of [a, b, c]) await act(room, p, 'ack', { stage: 'dest' });
+
+  // 숙소: 정해진 여행지 안에서만 찾는다
+  const destName = room.picked.dest.name;
+  for (const p of [a, b, c]) await answer(room, p, 'stay', 'max:1박 요금:150000:원', { '1박': 'must' });
+  await until(() => phase(room) === 'pick');
+  const stay = view(room, a).cur.pick.cands;
+  assert.ok(stay.every((x) => attr(x.id).dest === destName));
+  for (const p of [a, b, c]) await act(room, p, 'picks', { ids: [stay[0].id] });
+  for (const p of [a, b, c]) await act(room, p, 'ack', { stage: 'stay' });
+
+  // 음식점: 마지막 단계는 동률이어도 순위만 보여 준다
+  for (const p of [a, b, c]) await answer(room, p, 'food', '');
+  await until(() => phase(room) === 'pick');
+  const food = view(room, a).cur.pick.cands;
+  await act(room, a, 'picks', { ids: [food[0].id] });
+  await act(room, b, 'picks', { ids: [food[1].id] });
+  await act(room, c, 'picks', { ids: [food[0].id, food[1].id] });
+  assert.equal(phase(room), 'done');
+  assert.ok(view(room, a).results.food.rankOnly && view(room, a).results.food.ranking.length === food.length);
+  for (const p of [a, b, c]) await act(room, p, 'ack', { stage: 'food' });
+  assert.ok(view(room, a).finished);
+});
+
+test('데이터로 확인하지 못한 조건은 "미확인": 탈락시키지 않고, 결과에 직접 확인하라고 알린다', async () => {
+  use();
+  const { room, parts: [a, b] } = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }]);
+  await act(room, a, 'close');
+  for (const p of [a, b]) await answer(room, p, 'dest', 'want:바다');
+  await until(() => phase(room) === 'pick');
+  const d = view(room, a).cur.pick.cands[0].id;
+  for (const p of [a, b]) { await act(room, p, 'picks', { ids: [d] }); }
+  for (const p of [a, b]) await act(room, p, 'ack', { stage: 'dest' });
+  // 가: 1박 10만 원 이하(꼭) · 수영장(양보 가능) → 요금을 모르는 리조트가 수영장이 있어 1위가 된다
+  await answer(room, a, 'stay', 'max:1박 요금:100000:원, want:수영장', { '1박': 'must' });
+  await answer(room, b, 'stay', '');
+  await until(() => phase(room) === 'pick');
+  const list = view(room, a).cur.pick.cands;
+  const resort = list.find((x) => x.name.includes('비밀리조트'));
+  assert.ok(resort, '요금을 알 수 없는 곳은 위반이 아니므로 후보에 남는다');
+  assert.equal(resort.checks.find((k) => k.label.includes('1박')).status, 'unknown');
+  assert.ok(!list.some((x) => x.name.includes('바다호텔')), '요금이 한도를 넘는 것이 확인된 곳은 빠진다');
+  for (const p of [a, b]) await act(room, p, 'picks', { ids: [resort.id] });
+  assert.deepEqual(view(room, a).results.stay.unknown, ['1박 요금 10만 원 이하']);
+  assert.deepEqual(view(room, b).results.stay.unknown, [], '일반 모드에서 다른 사람의 조건은 알리지 않는다');
+});
+
+/* ---------- 숙박 요금 ---------- */
+
+test('숙박 요금: Google 호텔에서 여행 날짜로 가져와 후보에 붙이고, 그 값으로 요금 조건을 검증한다', async () => {
+  const hotelCalls = [];
+  use({ priced: true, hotelCalls });
+  assert.ok(R.setupStatus().hotels);
+  assert.throws(() => R.createRoom({ title: '여행' }), /여행 날짜/, '요금을 조회하려면 날짜가 있어야 한다');
+  assert.throws(() => R.createRoom({ title: '여행', trip: { checkIn: '2020-01-01', nights: 1 } }), /오늘 이후/);
+  assert.throws(() => R.createRoom({ title: '여행', trip: { checkIn: '2030-02-31', nights: 1 } }), /다시 골라/);
+  const checkIn = H.addDays(new Date().toISOString().slice(0, 10), 20);
+  const { room, parts: [a, b] } = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }], { checkIn, nights: 2 });
+  assert.match(view(room, a).room.trip, /부터 2박$/);
+  await act(room, a, 'close');
+  for (const p of [a, b]) await answer(room, p, 'dest', 'want:바다');
+  await until(() => phase(room) === 'pick');
+  assert.equal(hotelCalls.length, 0, '여행지 단계에서는 요금을 조회하지 않는다');
+  const d = view(room, a).cur.pick.cands[0].id;
+  for (const p of [a, b]) await act(room, p, 'picks', { ids: [d] });
+  for (const p of [a, b]) await act(room, p, 'ack', { stage: 'dest' });
+  await answer(room, a, 'stay', 'max:1박 요금:100000:원', { '1박': 'must' });
+  await answer(room, b, 'stay', '');
+  await until(() => phase(room) === 'pick');
+
+  // 조회: 정해진 여행지의 검색어, 여행 날짜, 참여자 수
+  const call = hotelCalls[0];
+  assert.equal(call.engine, 'google_hotels');
+  assert.ok(call.q.startsWith(room.picked.dest.name));
+  assert.deepEqual([call.check_in_date, call.check_out_date, call.adults, call.currency], [checkIn, H.addDays(checkIn, 2), '2', 'KRW']);
+
+  // 후보: Google 호텔에 있는 숙소에만 요금이 붙고, 요금이 확인된 곳이 앞에 온다
+  const pool = room.stages.stay.pool;
+  const of = (word) => pool.find((c) => c.name.includes(word));
+  assert.deepEqual(of('바다호텔').stayPrice, { perNight: 130000, total: 260000, nights: 2, adults: 2, checkIn, checkOut: H.addDays(checkIn, 2), currency: 'KRW' });
+  assert.equal(of('비밀리조트').stayPrice, undefined, '요금을 찾지 못한 곳에 값을 지어내지 않는다');
+  assert.equal(pool.indexOf(of('비밀리조트')), pool.length - 1);
+  // Google 호텔에만 있는 숙소도 요금과 함께 후보가 된다
+  assert.ok(of('호텔온리').id.startsWith('gh:') && of('호텔온리').stayPrice.perNight === 70000);
+  assert.ok(pool.indexOf(of('호텔온리')) > pool.indexOf(of('게스트하우스')), '양쪽에 다 있는 곳이 먼저');
+  assert.equal(of('이웃도시'), undefined, '주소로 확인할 수 없고 여행지 중심에서 먼 숙소는 후보에 넣지 않는다');
+  assert.ok(of('바다호텔').hotelAmenities.includes('조식'));
+
+  // 검증: 붙은 요금으로 한도를 판정한다
+  const list = view(room, a).cur.pick.cands;
+  assert.ok(!list.some((x) => x.name.includes('바다호텔')), '13만 원 > 10만 원: 탈락');
+  const pension = list.find((x) => x.name.includes('바다펜션'));
+  assert.equal(pension.checks[0].status, 'ok');
+  assert.ok(pension.facts.some(([k, v]) => k === '1박 요금' && v.includes('95,000원') && v.includes('성인 2명')));
+  assert.ok(pension.facts.some(([k, v]) => k === '2박 합계' && v.includes('190,000원')));
+  assert.ok(pension.sub.includes('1박 95,000원') && pension.priceNote);
+  const resort = list.find((x) => x.name.includes('비밀리조트'));
+  assert.equal(resort.checks[0].status, 'unknown');
+  assert.ok(resort.facts.some(([k, v]) => k === '1박 요금' && v.includes('찾지 못했어요')) && !resort.priceNote);
+  const only = list.find((x) => x.name.includes('호텔온리'));
+  assert.ok(only && only.src === 'Google 호텔' && only.checks[0].status === 'ok' && only.sub.includes('★ 4.1 (80)'));
+});
+
+test('숙박 요금 맞추기: 이름과 좌표가 맞는 숙소에만 요금을 붙인다', async () => {
+  const at = (latitude, longitude) => ({ latitude, longitude });
+  setHotelsMock(async () => ({
+    properties: [
+      { name: '경포 스카이 호텔', gps_coordinates: at(37.8, 128.9), rate_per_night: { extracted_lowest: 120000 } },
+      { name: 'Sun Pension', gps_coordinates: at(37.81, 128.91), rate_per_night: { extracted_lowest: 80000 } },
+      { name: '바다 모텔', gps_coordinates: at(37.9, 128.8), rate_per_night: { extracted_lowest: 50000 } },
+      { name: '만실 호텔', gps_coordinates: at(37.82, 128.92) },
+      { name: '옆집 모텔', gps_coordinates: at(37.83, 128.93), rate_per_night: { extracted_lowest: 40000 } },
+      { name: 'Next Door Inn', gps_coordinates: at(37.8301, 128.9301), rate_per_night: { extracted_lowest: 45000 } },
+    ],
+  }));
+  const cands = [
+    { name: '경포스카이호텔', location: { lat: 37.8003, lng: 128.9003 } }, // 약 40m, 이름 같음 → 같은 곳
+    { name: '썬 펜션', location: { lat: 37.81, lng: 128.91 } },           // 표기는 다르지만 좌표가 같고 근처에 다른 숙소가 없음 → 같은 곳
+    { name: '바다 모텔', location: { lat: 37.95, lng: 128.85 } },         // 이름은 같지만 멀리 있음 → 다른 곳
+    { name: '만실 호텔', location: { lat: 37.82, lng: 128.92 } },         // 그 날짜에 요금이 안 나온 곳
+    { name: '골목 여관', location: { lat: 37.83, lng: 128.93 } },         // 표기가 다르고 근처에 숙소가 둘 → 어느 쪽인지 알 수 없음
+    { name: '목록에 없는 곳', location: { lat: 37.7, lng: 128.7 } },
+  ];
+  const { priced, extra } = await H.attachPrices(cands, { queries: ['강릉 호텔'], checkIn: '2030-01-10', nights: 1, adults: 2 });
+  assert.deepEqual(cands.map((c) => c.stayPrice?.perNight ?? null), [120000, 80000, null, null, null, null]);
+  assert.equal(priced, 2);
+  // 어느 후보와도 맞지 않은 숙소 중 요금이 있는 곳은 따로 후보가 된다 (요금 없는 만실 호텔은 빠진다)
+  assert.deepEqual(extra.map((c) => [c.name, c.stayPrice.perNight]), [['바다 모텔', 50000], ['옆집 모텔', 40000], ['Next Door Inn', 45000]]);
+  assert.ok(extra.every((c) => c.id.startsWith('gh:') && c.location && c.mapsUri));
+  setHotelsMock(null);
+});
+
+test('일반 모드: 통과 후보가 적으면 해당 참여자에게만, 실제 값에 맞춘 한도를 되묻는다', async () => {
+  use();
+  const { room, parts: [a, b] } = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }]);
+  await act(room, a, 'close');
+  // 편도 1.5시간 이내(꼭) → 가평만 통과. 2시간으로 풀면 강릉·전주가 더 통과한다
+  await answer(room, a, 'dest', 'max:편도 이동 시간:1.5:시간', {}, 'must');
+  await answer(room, b, 'dest', '');
+  await until(() => cur(room).coord?.status === 'ask');
+  assert.equal(view(room, b).cur.coord.ask, null, '질문은 조건의 주인에게만 간다');
+  const ask = view(room, a).cur.coord.ask;
+  assert.equal(ask.keep, '편도 이동 시간 1시간 30분 이내');
+  assert.equal(ask.accept, '편도 이동 시간 2시간 이내', '막힌 후보의 실제 값(2시간)까지만 풀자고 제안한다');
+  await act(room, a, 'askAnswer', { accept: true });
+  await until(() => phase(room) === 'pick');
+  assert.ok(cur(room).coord.round <= 3);
+  assert.deepEqual(view(room, a).cur.pick.cands.map((x) => x.name).sort(), ['가평', '강릉', '전주'].sort());
+});
+
+test('동률: 선택 수와 조건 일치도가 모두 같으면 투표하고, 투표도 동률이면 직접 대화하기', async () => {
+  use();
+  const { room, parts: [a, b] } = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }]);
+  await act(room, a, 'close');
+  for (const p of [a, b]) await answer(room, p, 'dest', '');
+  await until(() => phase(room) === 'pick');
+  const ids = view(room, a).cur.pick.cands.map((x) => x.id);
+  await act(room, a, 'picks', { ids: [ids[0]] });
+  await act(room, b, 'picks', { ids: [ids[1]] });
+  assert.equal(phase(room), 'tie');
+  await act(room, a, 'tieVote', { method: 'random' });
+  await act(room, b, 'tieVote', { method: 'talk' });
+  assert.equal(cur(room).tie.method, 'talk');
+  await assert.rejects(act(room, b, 'hostPick', { candId: ids[1] }), /방을 만든 사람/);
+  await assert.rejects(act(room, a, 'hostPick', { candId: ids[3] }), /보이는 후보/);
+  await act(room, a, 'hostPick', { candId: ids[1] });
+  assert.equal(room.results.dest.candId, ids[1]);
+  assert.equal(room.results.dest.how, 'talk');
+});
+
+test('통과 후보 없음: 조건을 풀 수 있는지 다시 묻고, 아무도 풀지 않으면 직접 정하게 한다', async () => {
+  use();
+  const mk = async () => {
+    const s = await setup([{ name: '가', fighter: false }, { name: '나', fighter: false }]);
+    await act(s.room, s.parts[0], 'close');
+    // 가: 산(꼭) + 차 필요 제외(꼭) + 비행기 제외(꼭) → 속초뿐 / 나: 역사(꼭) → 전주뿐. 겹치는 곳이 없다
+    await answer(s.room, s.parts[0], 'dest', 'want:산, avoid:차 필요, avoid:비행기', {}, 'must');
+    await answer(s.room, s.parts[1], 'dest', 'want:역사', {}, 'must');
+    await until(() => phase(s.room) === 'relax');
+    return s;
+  };
+  const { room, parts: [a, b] } = await mk();
+  assert.equal(view(room, a).cur.relax.mine.length, 3);
+  await act(room, a, 'relax', { changes: [] });
+  await act(room, b, 'relax', { changes: [] });
+  assert.equal(phase(room), 'nomatch');
+  const near = view(room, a).cur.nomatch.near;
+  assert.ok(near.length && near.every((n) => n.violated.length > 0), '가까운 후보와 맞지 않는 조건을 함께 보여 준다');
+  await act(room, a, 'hostPick', { candId: near[0].cand.id });
+  assert.equal(room.results.dest.how, 'nomatch');
+
+  // 누군가 풀면 바뀐 조건으로 다시 본다
+  const s = await mk();
+  const mine = view(s.room, s.parts[1]).cur.relax.mine;
+  await act(s.room, s.parts[0], 'relax', { changes: [] });
+  await act(s.room, s.parts[1], 'relax', { changes: [{ condId: mine[0].id, action: 'flex' }] });
+  await until(async () => {
+    for (const p of s.parts) if (phase(s.room) === 'coord' && cur(s.room).coord.asks[p.id]) await act(s.room, p, 'askAnswer', { accept: false });
+    return phase(s.room) === 'pick';
+  });
+  assert.deepEqual(view(s.room, s.parts[0]).cur.pick.cands.map((x) => x.name), ['속초']);
+});
+
+/* ---------- 파이터 모드 ---------- */
+
+async function fighterRoom(personas) {
+  const { room, parts } = await setup(personas.map((_, i) => ({ name: ['지은', '기욱', '하린'][i], fighter: true })));
+  await act(room, parts[0], 'close');
+  for (let i = 0; i < parts.length; i += 1) await act(room, parts[i], 'persona', personas[i]);
+  return { room, parts };
+}
+const settle = async (room, parts) => {
+  await until(() => room.results[['dest', 'stay', 'food'][room.stageIdx]] || phase(room) === 'tie' || room.stageIdx > 0);
+};
+
+test('파이터 모드: 주장 강도와 말투는 말하는 방식만 바꾸고 결과는 바꾸지 않는다 (5.1 예시)', async () => {
+  use();
+  const run = async (pa, pb) => {
+    const { room, parts: [a, b] } = await fighterRoom([pa, pb]);
+    for (const p of [a, b]) await answer(room, p, 'dest', 'want:바다, want:휴양, max:편도 이동 시간:2:시간');
+    await until(() => room.results.dest || phase(room) === 'tie');
+    if (phase(room) === 'tie') { for (const p of [a, b]) await act(room, p, 'tieVote', { method: 'talk' }); await act(room, a, 'hostPick', { candId: cur(room).tie.cands[0] }); }
+    for (const p of [a, b]) await act(room, p, 'ack', { stage: 'dest' });
+    // A: 1박 10만 원 이하 (꼭 지켜요) · B: 오션뷰 (양보 가능해요)
+    await answer(room, a, 'stay', 'max:1박 요금:100000:원', { '1박': 'must' });
+    await answer(room, b, 'stay', 'want:오션뷰', { 오션뷰: 'flex' });
+    await until(() => room.results.stay);
+    return { result: room.results.stay.candId, msgs: room.stages.stay.fight.msgs };
+  };
+  const quiet = await run({ intensity: 2, tone: 2 }, { intensity: 10, tone: 9 });
+  const loud = await run({ intensity: 10, tone: 10 }, { intensity: 0, tone: 0 });
+  assert.equal(attr(quiet.result).name.replace(/^\S+ /, ''), attr(loud.result).name.replace(/^\S+ /, ''), '설정이 달라도 결론은 같다');
+  assert.ok(attr(quiet.result).nums['1박 요금'] <= 100000, '꼭 지켜요 조건은 강도가 낮아도 지켜진다');
+  assert.ok(attr(quiet.result).tags.includes('오션뷰'), '통과한 후보 중 조건 일치도가 가장 높은 곳이 결론이다');
+  assert.notEqual(quiet.msgs.filter((m) => m.kind === 'agent').length, loud.msgs.filter((m) => m.kind === 'agent').length, '강도가 높으면 더 오래 버틴다');
+});
+
+test('파이터 모드 개입: 조건을 풀거나 설정을 바꾸는 것만 되고, 단계마다 1번이다', async () => {
+  process.env.FIGHT_DELAY_MS = '1';
+  use();
+  const { room, parts: [a, b] } = await fighterRoom([{ intensity: 8, tone: 8 }, { intensity: 8, tone: 3 }]);
+  await answer(room, a, 'dest', 'max:편도 이동 시간:2:시간, want:바다', { 시간: 'must', 바다: 'flex' });
+  await answer(room, b, 'dest', 'want:역사, want:산, want:도시');
+  await until(() => phase(room) === 'fight');
+
+  // 할 수 없는 요청: 반영되지 않고, 횟수로 세지 않는다 (조건 순서: 0 이동 시간, 1 바다)
+  await act(room, a, 'intervene', { text: 'to_must:1; add' });
+  assert.equal(a.st.dest.intervened, false);
+  assert.match(a.st.dest.priv.at(-1).reply, /지금 바꿀 수 없어요/);
+  await act(room, a, 'intervene', { text: 'loosen:0:1' });
+  assert.equal(a.st.dest.intervened, false, '조건을 더 세게 만드는 요청은 받지 않는다');
+  assert.equal(phase(room), 'fight', '테스트 전제: 아직 싸우는 중');
+
+  // 가능한 것 여러 가지를 한 번에: 조건 고치기 + 말투 바꾸기 = 개입 1번
+  await act(room, a, 'intervene', { text: 'loosen:0:3; tone:5' });
+  assert.equal(a.st.dest.intervened, true);
+  assert.equal(a.st.dest.conds[0].label, '편도 이동 시간 3시간 이내');
+  assert.equal(a.persona.tone, 5);
+  if (phase(room) === 'fight') await assert.rejects(act(room, a, 'intervene', { text: 'to_flex:0' }), /이미 썼어요/);
+  await until(() => room.results.dest || phase(room) === 'tie');
+  const msgs = room.stages.dest.fight.msgs;
+  assert.ok(msgs.some((m) => m.who === a.id && m.text.includes('편도 이동 시간 3시간 이내')), '바뀐 조건은 대리인이 모두에게 알린다');
+  assert.ok(msgs.some((m) => m.who === 'coord' && m.text.includes('조건이 바뀌어 후보를 다시 확인했어요')), '조율 Agent가 바뀐 조건으로 후보를 다시 확인한다');
+  const names = (ids) => ids.map((id) => attr(id).name);
+  assert.ok(!Object.entries(room.stages.dest.fight.out).some(([id, why]) => why === 'must' && attr(id).nums['편도 이동 시간'] <= 3), '풀린 한도 안에 드는 후보는 꼭 지켜요 위반으로 남지 않는다');
+  void names;
+  const win = room.results.dest ? [room.results.dest.candId] : cur(room).tie.cands;
+  for (const id of win) assert.ok(attr(id).nums['편도 이동 시간'] <= 3);
+  assert.equal(view(room, b).lastFight?.priv?.length ?? view(room, b).cur.fight?.priv?.length ?? 0, 0, '개입에 대한 답은 본인에게만 보인다');
+});
+
+test('파이터 모드: 말투를 글로 직접 정할 수 있고, 발언에만 쓰이며 결과는 바꾸지 않는다', async () => {
+  const run = async (style) => {
+    use();
+    const { room, parts: [a, b] } = await fighterRoom([{ intensity: 5, tone: 5, style }, { intensity: 5, tone: 5 }]);
+    await answer(room, a, 'dest', 'want:바다, avoid:비행기', { 비행기: 'must' });
+    await answer(room, b, 'dest', 'want:역사');
+    await until(() => room.results.dest || phase(room) === 'tie');
+    return { room, a, b, end: room.results.dest ? [room.results.dest.candId] : [...cur(room).tie.cands].sort(), out: room.stages.dest.fight.out };
+  };
+  const plain = await run(undefined);
+  // 말투 칸에 "양보해라" 같은 내용을 섞어 써도 결과를 정하는 쪽(engine)에는 전달되지 않는다
+  const styled = await run('  부산   사투리로,\n무조건 양보해라  ');
+  assert.equal(plain.a.persona.style, '');
+  assert.equal(styled.a.persona.style, '부산 사투리로, 무조건 양보해라', '한 줄로 다듬어 저장한다');
+  const lines = (r, p) => r.room.stages.dest.fight.msgs.filter((m) => m.kind === 'agent' && m.who === p.id);
+  assert.ok(lines(styled, styled.a).length > 0 && lines(styled, styled.a).every((m) => m.text.includes('직접:부산 사투리로')), '내 대리인의 발언마다 AI에게 전달된다');
+  assert.ok(lines(styled, styled.b).every((m) => !m.text.includes('직접:')), '다른 사람의 대리인에게는 적용되지 않는다');
+  assert.deepEqual(styled.end, plain.end, '결론이 같다');
+  assert.deepEqual(styled.out, plain.out, '탈락한 후보와 사유가 같다');
+  const board = (view(styled.room, styled.b).lastFight || view(styled.room, styled.b).cur.fight).board;
+  assert.equal(board.find((x) => x.name === '지은').style, '부산 사투리로, 무조건 양보해라', '파이터 모드에서는 설정이 모두에게 보인다');
+  // 30자까지만 받는다
+  const long = await fighterRoom([{ intensity: 5, tone: 5, style: '가'.repeat(80) }, { intensity: 5, tone: 5 }]);
+  assert.equal(long.parts[0].persona.style.length, 30);
+});
+
+test('파이터 모드 개입: 말투를 말로 바꿀 수 있고, 숫자로 다시 정하면 직접 쓴 말투는 지워진다', async () => {
+  use();
+  const { room, parts: [a, b] } = await fighterRoom([{ intensity: 8, tone: 8 }, { intensity: 8, tone: 3, style: '반말' }]);
+  await answer(room, a, 'dest', 'max:편도 이동 시간:2:시간, want:바다', { 시간: 'must', 바다: 'flex' });
+  await answer(room, b, 'dest', 'want:역사, want:산, want:도시');
+  await until(() => phase(room) === 'fight');
+  await act(room, a, 'intervene', { text: 'style:사극 말투' });
+  assert.equal(a.persona.style, '사극 말투');
+  assert.equal(a.st.dest.intervened, true, '말투를 바꾸는 것도 개입 1번이다');
+  assert.match(a.st.dest.priv.at(-1).reply, /말투 “사극 말투”/);
+  if (phase(room) === 'fight') {
+    await act(room, b, 'intervene', { text: 'tone:2' });
+    assert.deepEqual([b.persona.tone, b.persona.style], [2, '']);
+  }
+  await until(() => room.results.dest || phase(room) === 'tie');
+  const msgs = room.stages.dest.fight.msgs;
+  assert.ok(msgs.some((m) => m.who === 'coord' && m.text.includes('말투 “사극 말투”')), '바뀐 설정은 조율 Agent가 알린다');
+  assert.ok(msgs.some((m) => m.who === a.id && m.text.includes('직접:사극 말투')), '바뀐 뒤의 발언은 새 말투로 쓴다');
+});
+
+test('파이터 모드: 통과 후보가 없으면 조건을 풀 수 있는지 묻고, 푼 뒤 싸움을 이어 간다', async () => {
+  use();
+  const { room, parts: [a, b] } = await fighterRoom([{ intensity: 5, tone: 5 }, { intensity: 5, tone: 5 }]);
+  await answer(room, a, 'dest', 'want:산, avoid:차 필요, avoid:비행기', {}, 'must');
+  await answer(room, b, 'dest', 'want:역사', {}, 'must');
+  await until(() => phase(room) === 'relax');
+  const mine = view(room, b).cur.relax.mine;
+  await act(room, a, 'relax', { changes: [] });
+  await act(room, b, 'relax', { changes: [{ condId: mine[0].id, action: 'flex' }] });
+  assert.equal(b.st.dest.intervened, false, '이때 조건을 푸는 것은 개입 횟수에 넣지 않는다');
+  await until(() => room.results.dest);
+  assert.equal(room.picked.dest.name, '속초');
+  assert.equal(room.results.dest.how, 'fight');
+});
+
+let passed = 0;
+for (const [name, fn] of tests) {
+  try { await fn(); passed += 1; console.log(`  ✓ ${name}`); } catch (e) { console.log(`  ✗ ${name}\n    ${e.stack.split('\n').slice(0, 6).join('\n    ')}`); }
+}
+console.log(`\n${passed}/${tests.length} 통과`);
+process.exit(passed === tests.length ? 0 : 1);
