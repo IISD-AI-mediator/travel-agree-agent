@@ -1,0 +1,273 @@
+"""Agent들: 모두 AI가 답한다. 필수조건 검증은 LangGraph fan-out으로 후보를 나눠 동시에 묻는다.
+
+ · 질문 설계 Agent   design_questions   — 단계별 질문지를 만든다
+ · 대리인 Agent      chat_reply         — 참여자와 1:1로 대화한다
+                     extract_conditions — 대화에서 조건을 정리한다
+                     parse_intervention — 싸움 중 사용자의 말을 요청으로 옮긴다
+                     write_lines        — 주장 강도 · 말투에 맞춰 발언한다
+ · 후보 탐색 Agent   propose_destinations / plan_search — 무엇을 찾을지 정한다 (실제 데이터는 장소 API에서 가져온다)
+ · 필수조건 검증     verify             — 후보 × 조건을 실제 데이터에 근거해 충족 · 위반 · 미확인으로 판정한다
+"""
+
+import operator
+from typing import Annotated, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Send
+
+from . import prompts
+from .domain import STAGE_LABEL, is_number, number, tidy
+from .models import BOOL, INT, INT_OR_NULL, NUM_OR_NULL, STR, STR_OR_NULL, arr, obj, one_of
+from .places import for_ai
+from .prompts import dumps
+
+CHUNK = 4  # 한 번에 검증을 맡기는 후보 수
+
+QUESTIONS_SCHEMA = obj({"questions": arr(obj({
+    "question": STR, "hint": STR, "multi": BOOL, "options": arr(STR), "none": STR, "other": STR}))})
+CHAT_SCHEMA = obj({"reply": STR, "done": BOOL})
+CONDITIONS_SCHEMA = obj({"conditions": arr(obj({
+    "label": STR, "type": one_of("limit", "want", "avoid"),
+    "limit_name": STR, "limit_value": NUM_OR_NULL, "limit_unit": STR, "limit_dir": one_of("max", "min", "none"),
+    "hint": one_of("must", "flex", "none"), "from": INT}))})
+DESTINATIONS_SCHEMA = obj({"destinations": arr(obj({"name": STR, "query": STR}))})
+QUERIES_SCHEMA = obj({"queries": arr(STR)})
+VERIFY_SCHEMA = obj({"rows": arr(obj({"cand": INT, "checks": arr(obj({
+    "cond": INT, "status": one_of("ok", "violate", "unknown"), "value": NUM_OR_NULL, "basis": STR}))}))})
+LINES_SCHEMA = obj({"lines": arr(obj({"i": INT, "text": STR}))})
+OPS_SCHEMA = obj({"ops": arr(obj({
+    "op": one_of("loosen", "to_flex", "to_must", "add", "intensity", "tone", "style", "other"),
+    "cond": INT, "value": NUM_OR_NULL, "level": INT_OR_NULL, "text": STR_OR_NULL}))})
+
+
+class VerifyState(TypedDict, total=False):
+    jobs: list[dict]
+    answers: Annotated[list[dict], operator.add]
+
+
+def _text(value):
+    return str(value if value is not None else "").strip()
+
+
+def _unique(items):
+    return list(dict.fromkeys(items))
+
+
+def _items(out, key):
+    return [item for item in out[key] if isinstance(item, dict)] if isinstance(out.get(key), list) else []
+
+
+def build_verifier(model):
+    """후보를 몇 곳씩 나눈 묶음마다 검증 노드를 하나씩 띄운다."""
+
+    def verify_chunk(job):
+        out = model.generate(
+            "verify", system=job["system"], messages=[{"role": "user", "content": job["content"]}],
+            schema=VERIFY_SCHEMA, max_tokens=12000, timeout=120, payload=job["payload"],
+            check=lambda o: isinstance(o.get("rows"), list) and len(o["rows"]) > 0)
+        return {"answers": [{"start": job["start"], "rows": out["rows"]}]}
+
+    def fan_out(state):
+        return [Send("verify_chunk", job) for job in state["jobs"]]
+
+    panel = StateGraph(VerifyState)
+    panel.add_node("verify_chunk", verify_chunk)
+    panel.add_conditional_edges(START, fan_out, ["verify_chunk"])
+    panel.add_edge("verify_chunk", END)
+    return panel.compile(name="verify_conditions")
+
+
+class Agents:
+    def __init__(self, model):
+        self.model = model
+        self.verifier = build_verifier(model)
+
+    # ---------- 질문 설계 Agent ----------
+
+    def design_questions(self, *, stage, origin, dest=None, stay=None, trip=None, price_basis=None):
+        """반환 [{key, q, hint, multi, options: [label], none, other}]"""
+        out = self.model.generate(
+            "designQuestions",
+            system=prompts.design_questions_prompt(stage, origin, dest, stay, trip, price_basis),
+            messages=[{"role": "user", "content": f"{STAGE_LABEL[stage]} 단계의 질문지를 만들어 주세요."}],
+            schema=QUESTIONS_SCHEMA, max_tokens=4000, timeout=45,
+            payload={"stage": stage, "origin": origin, "dest": dest, "stay": stay, "trip": trip, "priceBasis": price_basis},
+            check=lambda o: len(_items(o, "questions")) >= 2 and all(
+                q.get("question") and isinstance(q.get("options"), list) and len(q["options"]) >= 2
+                for q in _items(o, "questions")))
+        return [{"key": f"q{i + 1}", "q": _text(q["question"]), "hint": _text(q.get("hint")) or None,
+                 "multi": bool(q.get("multi")),
+                 "options": _unique(option for option in map(_text, q["options"]) if option)[:6],
+                 "none": _text(q.get("none") or "상관없어요"), "other": _text(q.get("other") or "직접 입력")}
+                for i, q in enumerate(_items(out, "questions")[:5])]
+
+    # ---------- 대리인 Agent: 1:1 대화 ----------
+
+    def chat_reply(self, *, name, stage, context, questions, answered, chat):
+        """반환 {reply, done}"""
+        messages = [{"role": "user", "content": "(대화를 시작합니다)"}]
+        for message in chat:
+            role = "assistant" if message["role"] == "agent" else "user"
+            if messages[-1]["role"] == role:
+                messages[-1]["content"] += f'\n{message["text"]}'
+            else:
+                messages.append({"role": role, "content": message["text"]})
+        if messages[-1]["role"] != "user":
+            messages.append({"role": "user", "content": "(계속해 주세요)"})
+        return self.model.generate(
+            "chatReply", system=prompts.chat_reply_prompt(name, stage, context, questions, answered),
+            messages=messages, schema=CHAT_SCHEMA, max_tokens=3000, timeout=40,
+            payload={"name": name, "stage": stage, "questions": questions, "answered": answered, "chat": chat},
+            check=lambda o: isinstance(o.get("reply"), str) and bool(o["reply"].strip()))
+
+    # ---------- 대리인 Agent: 조건 정리 ----------
+
+    def extract_conditions(self, *, name, stage, context, recap, chat):
+        """질문지 답변과 대화를 조건 목록으로 정리한다.
+
+        recap: 질문지에서 고른 답을 하나씩 [{q, a}]. "상관없어요"로 답한 질문은 들어 있지 않다
+        반환 [{label, type: 'limit'|'want'|'avoid', limit: {name, value, unit, dir}|None, hint: 'must'|'flex'|None,
+               from: 답 번호(대화에서 나온 조건은 -1)}]
+        """
+        parts = []
+        if recap:
+            parts.append("질문지 답변:\n" + "\n".join(f'{i}. {r["q"]} → {r["a"]}' for i, r in enumerate(recap)))
+        if chat:
+            parts.append("대화:\n" + "\n".join(
+                f'{"Agent" if m["role"] == "agent" else "사용자"}: {m["text"]}' for m in chat))
+        out = self.model.generate(
+            "extractConditions", system=prompts.extract_conditions_prompt(name, stage, context),
+            messages=[{"role": "user", "content": "\n\n".join(parts) or "(답변 없음)"}],
+            schema=CONDITIONS_SCHEMA, max_tokens=6000, timeout=60,
+            payload={"name": name, "stage": stage, "recap": recap, "chat": chat},
+            check=lambda o: isinstance(o.get("conditions"), list))
+        found = []
+        for c in _items(out, "conditions")[:12]:
+            value = c.get("limit_value")
+            limited = bool(c.get("type") == "limit" and c.get("limit_name") and is_number(value) and value > 0
+                           and c.get("limit_dir") in ("max", "min"))
+            origin = tidy(c.get("from"))
+            cond = {
+                "label": _text(c.get("label"))[:40],
+                "type": "limit" if limited else "avoid" if c.get("type") == "avoid" else "want",
+                "limit": {"name": _text(c["limit_name"])[:20], "value": tidy(value), "unit": _text(c.get("limit_unit"))[:6],
+                          "dir": c["limit_dir"]} if limited else None,
+                "hint": None if c.get("hint") == "none" else c.get("hint"),
+                "from": origin if type(origin) is int else -1,
+            }
+            if cond["limit"] or cond["label"]:
+                found.append(cond)
+        return found
+
+    # ---------- 후보 탐색 Agent ----------
+
+    def propose_destinations(self, *, origin, conds, count):
+        """여행지 후보를 제안한다. 실제로 있는 곳인지는 지도에서 확인한다. 반환 [{name, query}]"""
+        out = self.model.generate(
+            "proposeDestinations", system=prompts.propose_destinations_prompt(origin, count),
+            messages=[{"role": "user", "content": f"참여자들의 조건:\n{prompts.cond_lines(conds)}"}],
+            schema=DESTINATIONS_SCHEMA, max_tokens=4000, timeout=60,
+            payload={"origin": origin, "conds": conds, "count": count},
+            check=lambda o: len(_items(o, "destinations")) >= 2)
+        return [d for d in _items(out, "destinations") if d.get("name") and d.get("query")][:count + 2]
+
+    def plan_search(self, *, stage, dest, stay, conds):
+        """숙소 · 음식점을 찾을 지도 검색어를 정한다. 반환 [검색어]"""
+        out = self.model.generate(
+            "planSearch", system=prompts.plan_search_prompt(stage, dest, stay),
+            messages=[{"role": "user", "content": f"참여자들의 조건:\n{prompts.cond_lines(conds)}"}],
+            schema=QUERIES_SCHEMA, max_tokens=2000, timeout=40,
+            payload={"stage": stage, "dest": dest, "stay": stay, "conds": conds},
+            check=lambda o: isinstance(o.get("queries"), list) and any(_text(q) for q in o["queries"]))
+        return _unique(query for query in map(_text, out["queries"]) if query)[:3]
+
+    # ---------- 필수조건 검증 ----------
+
+    def verify(self, *, stage, origin, dest, cands, conds):
+        """후보 × 조건을 판정한다. 후보를 몇 곳씩 나눠 동시에 묻는다.
+
+        conds: 서로 다른 조건만 (같은 조건을 여러 사람이 냈으면 한 번만 검증한다)
+        반환 {후보 id: {조건 key: {status: 'ok'|'violate'|'unknown', value: number|None, basis}}}
+        """
+        result = {cand["id"]: {} for cand in cands}
+        if not conds:
+            return result
+        system = prompts.verify_prompt(stage, origin, dest)
+        cond_list = [{"번호": i, "조건": c["label"],
+                      "종류": "피하고 싶은 것" if c["type"] == "avoid" else "숫자 한도" if c["type"] == "limit" else "원하는 것",
+                      **({"한도": f'{c["limit"]["value"]} {c["limit"]["unit"]} {"이하" if c["limit"]["dir"] == "max" else "이상"}'}
+                         if c.get("limit") else {})} for i, c in enumerate(conds)]
+        jobs = []
+        for start in range(0, len(cands), CHUNK):
+            part = cands[start:start + CHUNK]
+            listed = [{"번호": i, **for_ai(cand)} for i, cand in enumerate(part)]
+            jobs.append({"start": start, "system": system,
+                         "content": f"조건:\n{dumps(cond_list)}\n\n후보:\n{dumps(listed)}",
+                         "payload": {"stage": stage, "cands": part, "conds": conds}})
+        answer = self.verifier.invoke({"jobs": jobs, "answers": []}, {"max_concurrency": 8})
+        for chunk in answer["answers"]:
+            part = cands[chunk["start"]:chunk["start"] + CHUNK]
+            for row in chunk["rows"]:
+                index = tidy(row.get("cand")) if isinstance(row, dict) else None
+                if type(index) is not int or not 0 <= index < len(part):
+                    continue
+                for check in row.get("checks") or []:
+                    index_cond = tidy(check.get("cond")) if isinstance(check, dict) else None
+                    if type(index_cond) is not int or not 0 <= index_cond < len(conds):
+                        continue
+                    cond, value = conds[index_cond], check.get("value")
+                    result[part[index]["id"]][cond["key"]] = {
+                        "status": check.get("status") if check.get("status") in ("ok", "violate", "unknown") else "unknown",
+                        "value": tidy(value) if cond.get("limit") and is_number(value) else None,
+                        "basis": _text(check.get("basis"))[:80]}
+        # AI가 빠뜨린 칸은 미확인으로 둔다
+        for cand in cands:
+            for cond in conds:
+                result[cand["id"]].setdefault(cond["key"], {"status": "unknown", "value": None, "basis": "판정 없음"})
+        return result
+
+    # ---------- 대리인 Agent: 발언 ----------
+
+    def write_lines(self, *, stage, lines, recent):
+        """한 장면의 대리인 발언을 쓴다.
+
+        lines: [{i, speaker, intensity, tone, style, direction}], recent: 직전 대화
+        (style: 사용자가 글로 직접 정한 말투, 없으면 빈 값)  반환 {i: 발언}
+        """
+        speeches = [{"i": line["i"], "화자": f'{line["speaker"]}의 대리인', "주장_강도": line["intensity"],
+                     "말투": line["tone"], **({"직접_정한_말투": line["style"]} if line.get("style") else {}),
+                     "지시": line["direction"]} for line in lines]
+
+        def complete(out):
+            written = {tidy(item.get("i")) for item in _items(out, "lines") if _text(item.get("text"))}
+            return all(line["i"] in written for line in lines)
+
+        out = self.model.generate(
+            "writeLines", system=prompts.write_lines_prompt(stage),
+            messages=[{"role": "user", "content": dumps({"직전_대화": recent, "발언": speeches})}],
+            schema=LINES_SCHEMA, max_tokens=4000, timeout=45,
+            payload={"stage": stage, "lines": lines, "recent": recent}, check=complete)
+        return {tidy(item.get("i")): _text(item.get("text"))[:400] for item in _items(out, "lines")}
+
+    def preview_line(self, *, intensity, tone, style):
+        """대리인 설정 화면의 미리 듣기"""
+        written = self.write_lines(stage="stay", recent=[], lines=[{
+            "i": 0, "speaker": "나", "intensity": intensity, "tone": tone, "style": style,
+            "direction": prompts.PREVIEW_DIRECTION}])
+        return written.get(0)
+
+    # ---------- 대리인 Agent: 개입 해석 ----------
+
+    def parse_intervention(self, *, text, conds, persona):
+        """싸움 중 사용자가 자기 대리인에게 한 말을 요청 목록으로 옮긴다.
+
+        받아들일지는 여기서 정하지 않는다. actions.py가 요청마다 규칙으로 검사한다.
+        반환 {ops: [{op, cond, value, level, text}]}
+        """
+        out = self.model.generate(
+            "parseIntervention", system=prompts.parse_intervention_prompt(conds, persona),
+            messages=[{"role": "user", "content": text}], schema=OPS_SCHEMA, max_tokens=2000, timeout=30,
+            payload={"text": text, "conds": conds, "persona": persona},
+            check=lambda o: isinstance(o.get("ops"), list))
+        return {"ops": [{**op, "value": number(op.get("value")) if op.get("value") is not None else None}
+                        for op in _items(out, "ops")]}

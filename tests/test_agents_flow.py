@@ -1,0 +1,96 @@
+"""AI가 하는 일: 질문지 · 대화 · 조건 정리 · 후보 탐색 · 검증 · 발언, 그리고 실패했을 때."""
+
+import unittest
+
+from fixtures import FlowCase
+from travel_app.domain import Problem
+
+
+class AgentFlowTests(FlowCase, unittest.TestCase):
+    def test_every_step_goes_through_an_ai_agent(self):
+        calls, place_calls, geo_calls = [], [], []
+        ctx = self.use(calls=calls, place_calls=place_calls, geo_calls=geo_calls)
+        room, (a, b) = ctx.setup([{"name": "가", "fighter": True}, {"name": "나", "fighter": True}])
+        self.assertEqual(calls, ["designQuestions"])
+        self.assertEqual(len(ctx.view(room, a)["cur"]["questions"]), 3, "질문지는 질문 설계 Agent가 만든 것이다")
+
+        # 대화형: 대리인 Agent가 답하고, 다 들으면 정리하자고 한다
+        ctx.act(room, a, "method", stage="dest", method="chat")
+        self.assertEqual(ctx.view(room, a)["cur"]["my"]["chat"][0]["role"], "agent")
+        ctx.act(room, a, "chat", stage="dest", text="want:바다")
+        ctx.act(room, a, "chat", stage="dest", text="max:편도 이동 시간:3:시간")
+        self.assertTrue(ctx.view(room, a)["cur"]["my"]["chatDone"])
+        ctx.act(room, a, "summarize", stage="dest")
+        self.assertEqual([c["label"] for c in ctx.view(room, a)["cur"]["my"]["conds"]],
+                         ["바다", "편도 이동 시간 3시간 이내"], "숫자 한도는 이름·값·단위로 조합된다")
+        for cond in ctx.view(room, a)["cur"]["my"]["conds"]:
+            ctx.act(room, a, "level", stage="dest", condId=cond["id"], level="flex")
+        ctx.act(room, a, "submit", stage="dest")
+        ctx.answer(room, b, "dest", "want:역사")
+        ctx.act(room, a, "close")
+        for part in (a, b):
+            ctx.act(room, part, "persona", intensity=5, tone=5)
+        ctx.until(lambda: room["results"].get("dest") or ctx.phase(room) == "tie")
+
+        for task in ("chatReply", "extractConditions", "proposeDestinations", "verify", "writeLines"):
+            self.assertIn(task, calls)
+        # 후보는 지도에서 확인한 실제 장소여야 한다. 여행지의 위치는 OpenStreetMap에 묻고, Google Places는 쓰지 않는다 (하루 한도를 아낀다)
+        self.assertTrue(any(call["q"] == "서울" for call in geo_calls), "출발지 위치를 찾는다")
+        self.assertGreaterEqual(len(geo_calls), 6, "제안된 여행지마다 위치를 확인한다")
+        self.assertEqual(place_calls, [], "여행지 단계에서는 Google Places를 부르지 않는다")
+        pool = room["stages"]["dest"]["pool"]
+        self.assertTrue(all(cand["id"].startswith("osm:") and cand["source"] == "osm" for cand in pool))
+        self.assertTrue(pool[0]["distanceKm"] > 0 and pool[0]["mapsUri"])
+        # 대리인의 발언은 AI가 쓴 글이다 (가짜 AI는 지시를 그대로 되돌려 준다)
+        spoken = [m for m in room["stages"]["dest"]["fight"]["msgs"] if m["kind"] == "agent"]
+        self.assertTrue(len(spoken) >= 3 and all("강도5 말투5" in m["text"] for m in spoken))
+
+    def test_failed_ai_call_stops_and_retry_continues(self):
+        broken = ["designQuestions"]
+        ctx = self.use(fail=lambda task, payload: task == broken[0])
+        room, host_key = ctx.open({"title": "여행"})
+        a, b = (ctx.join(room, {"name": name, "password": "1234", "wantFighter": True,
+                                "hostKey": None if index else host_key})
+                for index, name in enumerate("가나"))
+        ctx.until(lambda: room["stages"]["dest"]["error"])
+        self.assertEqual(ctx.view(room, a)["cur"]["error"]["step"], "questions")
+        with self.assertRaisesRegex(Problem, "질문을 준비"):
+            ctx.act(room, a, "method", stage="dest", method="quick")
+        broken[0] = None
+        ctx.act(room, a, "retry")
+        ctx.until(lambda: room["stages"]["dest"]["questions"])
+
+        # 대화 중 실패: 보낸 말을 되돌려 다시 보낼 수 있게 한다
+        ctx.act(room, a, "method", stage="dest", method="chat")
+        broken[0] = "chatReply"
+        with self.assertRaisesRegex(Problem, "가짜 AI 오류"):
+            ctx.act(room, a, "chat", stage="dest", text="want:바다")
+        self.assertEqual([m for m in ctx.view(room, a)["cur"]["my"]["chat"] if m["role"] == "user"], [])
+        broken[0] = None
+        ctx.act(room, a, "chat", stage="dest", text="want:바다")
+        ctx.act(room, a, "summarize", stage="dest")
+        for cond in ctx.view(room, a)["cur"]["my"]["conds"]:
+            ctx.act(room, a, "level", stage="dest", condId=cond["id"], level="flex")
+        ctx.act(room, a, "submit", stage="dest")
+        ctx.answer(room, b, "dest", "want:산")
+        ctx.act(room, a, "close")
+
+        # 검증 실패 → 다시 시도 → 싸움 중 발언 실패 → 다시 시도
+        broken[0] = "verify"
+        for part in (a, b):
+            ctx.act(room, part, "persona", intensity=5, tone=5)
+        ctx.until(lambda: room["stages"]["dest"]["error"])
+        self.assertEqual(room["stages"]["dest"]["error"]["step"], "search")
+        self.assertEqual(ctx.phase(room), "search")
+        broken[0] = "writeLines"
+        ctx.act(room, a, "retry")
+        ctx.until(lambda: (room["stages"]["dest"]["error"] or {}).get("step") == "fight")
+        self.assertEqual([m for m in room["stages"]["dest"]["fight"]["msgs"] if m["kind"] == "agent"], [],
+                         "규칙 기반 문장으로 대신하지 않는다")
+        broken[0] = None
+        ctx.act(room, b, "retry")
+        ctx.until(lambda: room["results"].get("dest") or ctx.phase(room) == "tie")
+
+
+if __name__ == "__main__":
+    unittest.main()

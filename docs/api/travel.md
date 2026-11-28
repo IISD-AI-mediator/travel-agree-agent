@@ -1,0 +1,108 @@
+# 여행 방 내부 HTTP API
+
+브라우저 화면은 같은 출처의 Flask 서버에 방 생성을 요청하고, 참여한 방의 상태를 짧은 주기로 조회한다. Flask, 방 저장소, 조율 실행기, LangGraph는 하나의 웹 서비스 안에서 동작한다. 서버 내부에서는 Python 메서드 호출과 실행기 깨우기 신호를 쓴다. `/healthz`는 배포 상태 점검용이다.
+
+## 호출 목록
+
+`<id>`에는 방 생성 응답의 방 코드(영문 대문자와 숫자 4자, 대소문자 구분 없음)를 넣는다. 성공하면 모두 HTTP 200과 JSON을 돌려준다.
+
+| 메서드와 경로 | 호출자와 용도 | 성공 응답 |
+| --- | --- | --- |
+| `GET /api/status` | 방 만들기 화면이 키 준비 상태를 확인 | `{"ready", "ai", "aiText", "places", "placesText", "hotels", "hotelsText"}` |
+| `POST /api/rooms` | 방을 만든다 | `{"id": "…", "hostKey": "…"}` |
+| `GET /api/rooms/<id>` | 초대 링크를 연 사람이 방 정보를 확인 | `{"id", "title", "deadline", "origin", "trip", "closed", "people"}` |
+| `POST /api/rooms/<id>/join` | 이름과 비밀번호로 입장 | `{"token": "…"}` |
+| `GET /api/rooms/<id>/state` | 참여자가 자기 화면 상태를 조회 | 화면 상태 객체 |
+| `POST /api/rooms/<id>/act` | 참여자의 모든 행동 | `{"ok": true, "data": …, "view": 화면 상태}` |
+| `GET /api/rooms/<id>/summary` | 공유 링크로 여행 계획 요약을 조회 | `{"id", "title", "mode", "done", "people", "trip", "results"}` |
+| `GET /healthz` | 배포 상태 점검 (DB 연결 확인) | `{"status": "ok", "version": "…"}` |
+
+POST는 JSON 객체를 본문으로 보낸다. 본문 한도는 20,000바이트다. `Origin` 헤더가 있으면 호스트와 포트가 요청 대상과 같아야 한다. API 응답은 `Cache-Control: no-store`를 쓴다.
+
+참여자 요청(`state`, `act`)에는 입장 때 받은 열쇠를 `X-Token` 헤더로 보낸다. `state`는 `?token=`으로 보내도 된다. 열쇠는 브라우저 탭마다 따로 보관하므로, 같은 브라우저의 다른 탭에서 다른 참여자로 들어갈 수 있다.
+
+## 방 생성과 입장
+
+`POST /api/rooms`
+
+| 입력 | 형식 |
+| --- | --- |
+| `title` | 여행 이름, 1~24자 (필수) |
+| `origin` | 출발지, 20자까지. 기본 `서울` |
+| `deadline` | 목표 시간을 적은 글, 40자까지 (선택) |
+| `trip` | `{"checkIn": "YYYY-MM-DD", "nights": 1~14}`. 숙박 요금 키가 있는 서버에서는 필수 |
+
+AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `setup`을 돌려준다. `hostKey`는 방을 만든 브라우저가 보관했다가 입장할 때 보낸다. 서버에는 해시만 남는다.
+
+`POST /api/rooms/<id>/join`
+
+| 입력 | 형식 |
+| --- | --- |
+| `name` | 이름 또는 별명, 1~12자 |
+| `password` | 숫자 4자리 |
+| `wantFighter` | 파이터 모드를 원하는지 (`true`/`false`). 새로 입장할 때 필수 |
+| `hostKey` | 방을 만든 사람만 보낸다. 맞으면 방장이 된다 |
+
+같은 이름으로 다시 입장하면 비밀번호를 확인하고 같은 참여자로 돌아온다(새 열쇠를 준다). 비밀번호가 틀리면 403 `wrong_password`, 마감된 방에 새 이름으로 들어오면 403 `closed`다.
+
+## 화면 상태와 폴링
+
+`GET /api/rooms/<id>/state`는 그 참여자에게 보여 줄 것만 담는다. 일반 모드에서는 다른 사람의 조건 · 대화 · 사유를 넣지 않는다. 화면은 이 주소를 1.4초마다(탭이 가려져 있으면 4.5초마다) 다시 읽는다.
+
+| 필드 | 의미 |
+| --- | --- |
+| `stamp` | 방이 바뀔 때마다 커지는 수. 화면은 가진 것보다 작은 `stamp`의 응답을 버린다 |
+| `ai` | 쓰고 있는 AI 제공사 (`claude`, `openai`, `gemini`) |
+| `room` | `id`, `title`, `deadline`, `origin`, `trip`, `closed`, `mode`(`null`, `normal`, `fighter`), `stageIdx`, `parts[]` |
+| `me` | `id`, `name`, `isHost`, `wantFighter`, `persona`, `modeAck` |
+| `cur` | 지금 단계. `key`(`dest`, `stay`, `food`), `phase`(`collect`, `search`, `coord`, `fight`, `pick`, `relax`, `tie`, `nomatch`, `done`), `preparing`, `error`, `search`, `questions[]`, `my`, `counts`와, 단계에 따라 `coord`, `pick`, `fight`, `relax`, `tie`, `nomatch` |
+| `pending` | 결과를 아직 확인하지 않은 단계의 키 또는 `null` |
+| `finished` | 세 단계의 결과를 모두 확인했는지 |
+| `lastFight` | 방금 끝난 싸움의 기록 (결론을 확인하기 전까지) |
+| `results` | 정해진 단계별 결과 |
+
+`cur.error`는 AI나 장소 API가 답하지 못했을 때 `{"step": "questions"|"search"|"fight", "message": "…"}`가 된다. 이때 흐름은 멈춰 있고, 아무 참여자나 `retry`를 보내면 저장된 단계부터 이어 간다.
+
+## 행동
+
+`POST /api/rooms/<id>/act`의 본문은 `{"type": "…", …}`다.
+
+| `type` | 추가 입력 | 하는 일 |
+| --- | --- | --- |
+| `method` | `stage`, `method`(`quick`, `chat`) | 간단 질문형 또는 대화형 선택. 대화형을 처음 고르면 대리인이 먼저 말을 건다 |
+| `answer` | `stage`, `key`, 그리고 `values[]` · `none: true` · `custom` 중 하나 | 질문지 답변 |
+| `chat` | `stage`, `text`(300자까지) | 대리인에게 말하고 답을 받는다 |
+| `more` | `stage` | 조건을 확인하다가 대화로 돌아간다 |
+| `summarize` | `stage` | 답변과 대화를 조건 목록으로 정리한다 |
+| `level` | `stage`, `condId`, `level`(`must`, `flex`) | 조건마다 꼭 지켜요 / 양보 가능해요를 고른다 |
+| `submit` | `stage` | 조건을 보낸다 |
+| `close` | – | 방장이 입장을 마감한다. 이때 모드가 정해진다 |
+| `persona` | `intensity`, `tone`(0~10), `style`(30자까지) | 파이터 모드의 대리인 설정 |
+| `preview` | `intensity`, `tone`, `style` | 설정대로 쓴 발언 한 줄. `data.text`로 돌려준다 |
+| `ackMode` | – | 정해진 모드 안내를 확인했다 |
+| `askAnswer` | `accept` | 일반 모드에서 나에게만 온 조정 요청에 답한다 |
+| `picks` | `ids[]` | 추천 후보 중 괜찮은 곳을 고른다 |
+| `tieVote` | `method`(`talk`, `random`) | 동률일 때 정하는 방법에 투표한다 |
+| `hostPick` | `candId` | 방장이 직접 대화로 정한 곳을 입력한다 |
+| `relax` | `changes[]`: `{"condId", "action": "flex"|"loosen"}` | 통과 후보가 없을 때 풀 조건을 답한다 |
+| `intervene` | `text`(200자까지) | 싸움 중 내 대리인에게 말한다. 단계마다 1번 |
+| `ack` | `stage` | 그 단계의 결과를 확인했다 |
+| `retry` | – | 멈춘 흐름을 다시 시도한다 |
+
+## 오류
+
+오류 본문은 `{"error": 코드, "message": 사용자에게 보여 줄 말}`이다.
+
+| HTTP 상태 | 코드 | 대표 원인 |
+| --- | --- | --- |
+| 400 | `bad_json`, `bad_title`, `bad_trip`, `bad_name`, `bad_password`, `need_mode`, `bad_action`, `stage`, `submitted`, `preparing`, `phase`, 그 밖의 입력 오류 | 잘못된 JSON, 입력 형식 오류, 지금 할 수 없는 행동 |
+| 401 | `auth` | 열쇠가 없거나 맞지 않음. 화면은 입장 화면으로 돌아간다 |
+| 403 | `wrong_password`, `closed`, `host_only`, `origin` | 비밀번호 불일치, 마감된 방, 방장만 할 수 있는 행동, 다른 출처의 요청 |
+| 404 | `no_room`, `not_found` | 없는 방, 없는 주소 |
+| 413 | `too_large` | 본문 크기 초과 |
+| 429 | `room_limit` | 저장해 둘 수 있는 방의 수를 넘음 |
+| 502 | `ai`, `places` | 요청을 처리하던 중 AI 또는 장소 API가 답하지 못함 |
+| 503 | `setup` | 서버에 AI 키 또는 장소 데이터 키가 없음 |
+| 500 | `server` | 그 밖의 서버 오류 |
+
+[HTTP 라우트](../../travel_app/__init__.py) · [사람의 입력](../../travel_app/actions.py) · [방 저장소](../../travel_app/store.py) · [화면 상태](../../travel_app/view.py) · [HTTP 시험](../../tests/test_http.py) · [저장과 복구 시험](../../tests/test_room_recovery.py)

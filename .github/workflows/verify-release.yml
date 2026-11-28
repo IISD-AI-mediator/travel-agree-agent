@@ -1,0 +1,44 @@
+name: Verify the travel app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - VERSION
+      - 'travel_app/**'
+      - 'tests/**'
+      - requirements.txt
+      - '.github/workflows/verify-release.yml'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.9'
+          cache: pip
+      - name: Install the dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run the app on Windows and exercise the room API
+        shell: python
+        run: |
+          import sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd()))
+          from travel_app import create_app
+          with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+              app = create_app({'START_WORKER': False, 'DATABASE_URL': str(Path(folder) / 'check.db')})
+              client = app.test_client()
+              assert client.get('/healthz').get_json()['status'] == 'ok'
+              assert '/static/app.js' in client.get('/').get_data(as_text=True)
+              assert client.get('/api/rooms/NONE').status_code == 404
+      - name: Run the regression suite
+        run: python -m unittest discover -s tests -v

@@ -1,0 +1,400 @@
+"""Durable room graph. Each node claims, computes outside the lock, then commits.
+
+  resume ─┬─ design_questions                                  질문 설계 Agent (LLM)
+          ├─ plan_search → fetch_places → verify_conditions    후보 탐색 Agent (LLM) → 장소 API → 필수조건 검증 (LLM)
+          ├─ compare → recommend                               일반 모드 조율 (규칙)
+          └─ plan_beat → write_lines → speak ⟲                 파이터 모드 싸움 (규칙 → LLM → 규칙)
+
+사람의 입력을 기다리는 곳에서 그래프가 끝난다. 할 일은 방에 저장된 상태에서 정해지므로(store.step_of),
+입력이 오거나 프로세스가 다시 시작되면 실행기가 그 단계부터 이어 간다.
+"""
+
+import logging
+import time
+from typing import TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from . import decisions
+from .domain import STAGE_LABEL, Problem
+from .geo import GeoError, in_area
+from .hotels import HotelsError
+from .models import ModelError
+from .notices import direction, notice
+from .places import PlacesError, distance_km
+from .store import (DEST_COUNT, MAX_BEATS, MAX_ROUNDS, PICK_SIZE, PLACE_COUNT, REGION_KM, STAY_POOL, WANT_PASS, adults_of,
+                    announce_search, conds_of, cur_key, finish, say, start_relax, start_tie, step_of, wakeup)
+
+log = logging.getLogger(__name__)
+
+# 노드가 실패했을 때 화면에 알리는 자리. "다시 시도"를 누르면 저장된 단계부터 이어 간다
+ERROR_STEP = {"design_questions": "questions", "plan_search": "search", "fetch_places": "search",
+              "verify_conditions": "search", "compare": "search", "recommend": "search", "plan_beat": "fight",
+              "write_lines": "fight", "speak": "fight"}
+EXPECTED = (Problem, ModelError, PlacesError, HotelsError, GeoError)
+
+
+class RunState(TypedDict, total=False):
+    room: str
+    next_step: str
+
+
+class Workflow:
+    def __init__(self, store, agents, places, hotels, geo, fx, *, fight_delay=2.4, coord_delay=2.0):
+        self.store, self.agents = store, agents
+        self.places, self.hotels, self.geo, self.fx = places, hotels, geo, fx
+        self.fight_delay, self.coord_delay = max(0, fight_delay), max(0, coord_delay)
+        self.compiled = self.build()
+
+    def build(self):
+        # A restarted process may enter at any previously committed node.
+        routes = {"design_questions": [], "plan_search": ["fetch_places"], "fetch_places": ["verify_conditions"],
+                  "verify_conditions": ["compare", "plan_beat"], "compare": ["recommend"], "recommend": [],
+                  "plan_beat": ["write_lines"], "write_lines": ["speak"],
+                  "speak": ["speak", "plan_beat", "design_questions"]}
+        graph = StateGraph(RunState)
+        graph.add_node("resume", self.resume)
+        graph.add_edge(START, "resume")
+        graph.add_conditional_edges("resume", lambda state: state["next_step"], [*routes, END])
+        for step, following in routes.items():
+            graph.add_node(step, self.bound_node(step, following))
+            graph.add_conditional_edges(step, lambda state: state["next_step"], [*following, END])
+        return graph.compile(name="travel_coordination")
+
+    def resume(self, state):
+        try:
+            room = self.store.read(state["room"])
+        except Problem:
+            return {"next_step": END}
+        due = wakeup(room)
+        return {"next_step": step_of(room) if due is not None and due <= time.time() else END}
+
+    def bound_node(self, step, allowed):
+        def run(state):
+            try:
+                snapshot = self.store.claim(state["room"], step)
+            except Problem:
+                snapshot = None
+            if not snapshot:
+                return {"next_step": END}
+            try:
+                change = getattr(self, step)(snapshot)
+            except Exception as error:
+                if isinstance(error, EXPECTED):
+                    log.warning("[%s:%s] %s", snapshot["id"], step, error)
+                else:
+                    log.exception("Room stage %s failed", step)
+                self.store.complete(snapshot, lambda room, reason=error: self.fail(room, step, reason))
+                return {"next_step": END}
+            following = END
+
+            def commit(room):
+                nonlocal following
+                change(room)
+                due = wakeup(room)
+                if due is not None and due <= time.time() and step_of(room) in allowed:
+                    following = step_of(room)
+            try:
+                self.store.complete(snapshot, commit)
+            except Exception as error:
+                log.exception("Room stage %s could not be saved", step)
+                self.store.complete(snapshot, lambda room, reason=error: self.fail(room, step, reason))
+                return {"next_step": END}
+            return {"next_step": following}
+        return run
+
+    @staticmethod
+    def fail(room, step, error):
+        """AI나 장소 API가 답하지 못했다: 멈추고 알린다. 규칙 기반으로 대신 진행하지 않는다"""
+        stage = room["stages"][cur_key(room)]
+        stage["error"] = {"step": ERROR_STEP[step], "message": str(error)}
+        if step == "fetch_places":
+            stage["search"] = {"step": "find"}  # 다시 시도하면 무엇을 찾을지부터 다시 정한다
+
+    # ---------- 질문 설계 Agent ----------
+
+    def design_questions(self, snapshot):
+        sk = cur_key(snapshot)
+        trip, picked = snapshot["trip"], snapshot["picked"]
+        priced = sk == "stay" and self.hotels.ready and trip
+        questions = self.agents.design_questions(
+            stage=sk, origin=snapshot["origin"],
+            dest=(picked.get("dest") or {}).get("name"), stay=(picked.get("stay") or {}).get("name"),
+            trip=f'{trip["checkIn"]} 체크인, {trip["nights"]}박' if trip else None,
+            price_basis=f"객실 1개 · 성인 {adults_of(snapshot)}명 기준 1박 최저가" if priced else None)
+
+        def apply(room):
+            room["stages"][sk]["questions"] = questions
+        return apply
+
+    # ---------- 05 후보 탐색 Agent · 필수조건 검증 ----------
+
+    def plan_search(self, snapshot):
+        sk = cur_key(snapshot)
+        conds, picked = conds_of(snapshot, sk), snapshot["picked"]
+        if sk == "dest":
+            plan = {"destinations": self.agents.propose_destinations(
+                origin=snapshot["origin"], conds=conds, count=DEST_COUNT)}
+        else:
+            stay = picked.get("stay") if sk == "food" else None
+            plan = {"queries": self.agents.plan_search(
+                stage=sk, dest=picked["dest"]["name"], stay=stay["name"] if stay else None, conds=conds)}
+
+        def apply(room):
+            room["stages"][sk]["search"] = {"step": "find", "plan": plan}
+        return apply
+
+    def fetch_places(self, snapshot):
+        sk = cur_key(snapshot)
+        plan = snapshot["stages"][sk]["search"]["plan"]
+        found = (self.find_destinations(snapshot, plan["destinations"]) if sk == "dest"
+                 else self.find_places(snapshot, sk, plan["queries"]))
+        pool = found.pop("pool")
+        if len(pool) < 2:
+            raise Problem(f"{STAGE_LABEL[sk]} 후보를 충분히 찾지 못했어요. 다시 시도해 주세요.", code="no_cands")
+        # 행정 구역의 경계는 방에 한 번만 둔다 (숙소가 여행지 안인지 가릴 때 쓴다. 화면이나 AI에게는 보내지 않는다)
+        areas = {cand["id"]: cand.pop("area") for cand in pool if cand.get("area")}
+
+        def apply(room):
+            room.update(found)
+            room["areas"].update(areas)
+            room["stages"][sk]["pool"] = pool
+            for cand in pool:
+                room["cands"][cand["id"]] = cand
+            announce_search(room, sk)
+        return apply
+
+    def find_destinations(self, snapshot, proposed):
+        """AI가 제안한 여행지가 실제로 있는 곳인지 지도에서 확인하고 위치를 붙인다.
+
+        지명의 위치는 OpenStreetMap에 묻는다 (geo.py). 여행지 단계에는 평점 · 가격이 필요 없으므로
+        Google Places의 하루 한도는 숙소 · 음식점 검색에 남겨 둔다. OpenStreetMap에서 못 찾았을 때만 Google Places에 묻는다
+        """
+        errors, found = [], {}
+
+        def locate(query, any_kind=False):
+            try:
+                hit = self.geo.find_place(query, any_kind=any_kind)
+                if hit:
+                    return hit
+            except Exception as error:
+                errors.append(error)
+            try:
+                return self.places.find_place(query)
+            except Exception as error:
+                errors.append(error)
+                return None
+
+        origin = snapshot.get("originPlace")
+        if "originPlace" not in snapshot:
+            origin = locate(snapshot["origin"], any_kind=True)
+            if origin or not errors:  # 오류로 못 찾았으면 다음에 다시 찾는다
+                origin = {key: value for key, value in origin.items() if key != "area"} if origin else None
+                found["originPlace"] = origin
+        origin = origin or {}
+        pool = {}
+        for item in proposed:
+            place = locate(item["query"])
+            if not place or not place.get("location"):
+                continue
+            if place["id"] not in pool and place["id"] != origin.get("id"):
+                pool[place["id"]] = {**place, "name": str(item["name"]).strip()[:20], "stage": "dest",
+                                     "distanceKm": distance_km(origin.get("location"), place["location"])}
+        # 지도가 응답하지 않아 한 곳도 확인하지 못했으면, 후보가 없다고 하지 않고 그 오류를 알린다
+        if not pool and errors:
+            raise errors[0]
+        return {**found, "pool": list(pool.values())[:DEST_COUNT]}
+
+    def find_places(self, snapshot, sk, queries):
+        """음식점은 정해진 숙소 근처에서, 숙소는 여행지 전체에서 찾는다."""
+        dest = snapshot["picked"]["dest"]
+        stay = snapshot["picked"].get("stay") if sk == "food" else None
+        trip, adults = snapshot["trip"], adults_of(snapshot)
+        area = snapshot["areas"].get(dest["id"])
+        center = (stay or {}).get("location") or dest.get("location")
+        priced = sk == "stay" and self.hotels.ready and bool(trip)
+
+        # 여행지 안인가: 여행지의 행정 구역 경계(OpenStreetMap)를 알면 그 안인지로, 모르면 중심에서의 거리로 가른다
+        def in_dest(cand, km=REGION_KM):
+            if area:
+                return in_area(area, cand.get("location"))
+            return (distance_km(center, cand.get("location")) or 0) <= km
+
+        if priced:
+            # 숙소는 Google 호텔에서만 찾는다. 이름 · 좌표 · 요금 · 평점 · 시설이 모두 거기에 있어서 Google Places를 부를 필요가 없다
+            # (Google Places의 하루 한도는 음식점 검색에 남겨 둔다)
+            try:
+                listed = self.hotels.search_stays(queries, trip["checkIn"], trip["nights"], adults)
+                stays = [cand for cand in listed if in_dest(cand)]
+                if len(stays) >= 3:
+                    return {"stayPriced": True, "pool": stays[:PLACE_COUNT]}
+            except HotelsError as error:
+                # Google 호텔을 못 쓰면(월 한도 등) 지도 검색으로 대신한다. 요금은 없으므로 요금 조건은 미확인이 된다
+                log.warning("[stay] Google 호텔을 쓰지 못해 Google Places로 숙소를 찾아요: %s", error)
+                priced = False
+            # 여행지 안의 숙소가 3곳이 안 되면 아래에서 지도 검색 결과와 합친다
+
+        limit = STAY_POOL if priced else PLACE_COUNT + 6 if sk == "stay" else PLACE_COUNT
+        pool = self.places.search_places(sk, queries, center, 8000 if (stay or {}).get("location") else 25000, limit)
+        # 해외에서는 가격대가 현지 통화로 내려온다. 실제 환율로 환산한 금액을 붙여 원화 예산 조건과 대조할 수 있게 한다
+        self.fx.attach_home(pool)
+        if sk != "stay":
+            return {"pool": pool}
+        # 숙소는 정해진 여행지 안이어야 한다. 직선거리만으로는 이웃 지역(강릉 ↔ 평창)이 섞이므로 주소로 확인하고,
+        # 주소로 알 수 없으면 중심에서 가까운 곳만 받는다.
+        # 해외는 주소가 현지 표기(예: "Chuo Ward, Fukuoka")라 여행지 이름이 들어 있지 않아 주소로 가를 수 없다.
+        # 그때는 지도 검색 결과가 퍼져 있는 범위까지를 여행지로 본다 (섬이나 넓은 휴양지는 숙소가 중심에서 멀다)
+        def addressed(cand):
+            return bool(cand.get("address")) and dest["name"] in cand["address"]
+
+        reach = REGION_KM if any(addressed(cand) for cand in pool) else max(
+            [REGION_KM, *((distance_km(center, cand.get("location")) or 0) for cand in pool)])
+
+        def in_region(cand):
+            return addressed(cand) or in_dest(cand, reach)
+
+        def settle(chosen, everything):  # 너무 적게 남으면 걸러 내지 않는다
+            return (chosen if len(chosen) >= 3 else everything)[:PLACE_COUNT]
+
+        if not priced:
+            return {"pool": settle([cand for cand in pool if in_region(cand)], pool)}
+
+        # 숙박 요금: 같은 검색어를 Google 호텔에서 여행 날짜로 조회해 후보에 붙인다
+        extra = self.hotels.attach_prices(pool, queries, trip["checkIn"], trip["nights"], adults)["extra"]
+        both = [cand for cand in pool if cand.get("stayPrice") and in_region(cand)]
+        # Google 호텔에만 있는 숙소는 주소가 없으므로 중심에서 가까운 곳만 받는다
+        # (지도에서 하나씩 다시 찾으면 주소를 붙일 수 있지만, Google Places 하루 사용 한도를 아끼려고 하지 않는다)
+        only = [cand for cand in extra if in_region(cand)]
+        # 순서: 양쪽에 다 있고 요금이 확인된 곳 → Google 호텔에만 있는 요금 확인된 곳 → 요금을 못 찾은 곳
+        ordered = [*both, *only, *(cand for cand in pool if not cand.get("stayPrice") and in_region(cand))]
+        return {"stayPriced": True,
+                "pool": settle(ordered, [*ordered, *(cand for cand in pool if not in_region(cand))])}
+
+    def verify_conditions(self, snapshot):
+        sk = cur_key(snapshot)
+        # 같은 조건을 여러 사람이 냈으면 한 번만 검증한다
+        unique = {cond["vkey"]: {"key": cond["vkey"], "label": cond["label"], "type": cond["type"], "limit": cond["limit"]}
+                  for cond in conds_of(snapshot, sk)}
+        matrix = self.agents.verify(
+            stage=sk, origin=snapshot["origin"], dest=(snapshot["picked"].get("dest") or {}).get("name"),
+            cands=snapshot["stages"][sk]["pool"], conds=list(unique.values()))
+
+        def apply(room):
+            stage = room["stages"][sk]
+            stage["matrix"] = matrix
+            stage["search"] = {"step": "done"}
+            if room["mode"] == "fighter":
+                stage["phase"] = "fight"
+                stage["fight"]["alive"] = [cand["id"] for cand in stage["pool"]]
+            else:
+                stage["phase"] = "coord"
+        return apply
+
+    # ---------- 05 일반 모드 조율 ----------
+
+    def compare(self, snapshot):
+        """조율 회차를 연다. 화면에 회차를 보여 준 뒤 잠시 있다가 판단한다"""
+        sk = cur_key(snapshot)
+
+        def apply(room):
+            coord = room["stages"][sk]["coord"]
+            coord["round"] = min(coord["round"] + 1, MAX_ROUNDS)
+            coord["status"], coord["open"] = "compare", True
+            room["next_at"] = time.time() + self.coord_delay
+        return apply
+
+    def recommend(self, snapshot):
+        sk = cur_key(snapshot)
+
+        def apply(room):
+            stage = room["stages"][sk]
+            coord = stage["coord"]
+            coord["open"] = False
+            conds = conds_of(room, sk)
+            passing = decisions.pass_set(stage["matrix"], stage["pool"], conds)
+            asks = (decisions.find_asks(stage["matrix"], stage["pool"], conds, coord["declined"])
+                    if passing and coord["round"] < MAX_ROUNDS and len(passing) < WANT_PASS else [])
+            if not passing:      # 갈림길: 통과 후보 없음
+                start_relax(room, sk)
+            elif asks:           # 갈림길: 개인에게만 되묻기
+                coord["asks"] = {ask["pid"]: ask for ask in asks}
+                coord["status"] = "ask"
+            else:                # 갈림길: 추천 진행
+                ranked = decisions.rank_by_score(stage["matrix"], passing, conds)
+                stage["pick"] = {"cands": [cand["id"] for cand in ranked[:PICK_SIZE]]}
+                stage["phase"] = "pick"
+        return apply
+
+    # ---------- 05 파이터 모드 ----------
+
+    @staticmethod
+    def fight_ctx(room, sk):
+        stage = room["stages"][sk]
+        return {"stage": sk, "m": stage["matrix"], "pool": stage["pool"], "f": stage["fight"], "maxBeats": MAX_BEATS,
+                "parts": [{"id": part["id"], "name": part["name"], "persona": part["persona"],
+                           "conds": [cond for cond in part["st"][sk]["conds"] if cond["level"]]}
+                          for part in room["parts"]]}
+
+    def plan_beat(self, snapshot):
+        """한 장면의 수를 계획한다. 누가 무엇을 하는지만 정하고, 말은 다음 노드에서 대리인 Agent(AI)가 쓴다"""
+        sk = cur_key(snapshot)
+        fight = snapshot["stages"][sk]["fight"]
+        moves = [*fight["prefix"], *decisions.plan_beat(self.fight_ctx(snapshot, sk))]
+        if not moves:
+            raise RuntimeError("싸움을 이어 갈 다음 장면을 정하지 못했어요.")
+        by_id = {part["id"]: part for part in snapshot["parts"]}
+        lines = []
+        for index, move in enumerate(moves):
+            if move["who"] == "coord":  # 조율 Agent의 안내는 사실 그대로
+                move["text"] = notice(move)
+                continue
+            persona = by_id[move["who"]]["persona"]
+            lines.append({"i": index, "speaker": by_id[move["who"]]["name"], "intensity": persona["intensity"],
+                          "tone": persona["tone"], "style": persona["style"], "direction": direction(move)})
+        recent = [f'{"조율 Agent" if said["who"] == "coord" else by_id[said["who"]]["name"] + "의 대리인"}: {said["text"]}'
+                  for said in fight["msgs"][-6:]]
+        planned = {key: fight[key] for key in ("phase", "beats", "rechecked", "favorite")}
+
+        def apply(room):
+            room["stages"][sk]["fight"].update(planned, draft={"moves": moves, "lines": lines, "recent": recent})
+        return apply
+
+    def write_lines(self, snapshot):
+        """계획한 장면의 발언을 쓴다. AI가 답하지 못하면 계획을 그대로 둔 채 멈추고, 다시 시도하면 같은 장면부터 이어 간다"""
+        sk = cur_key(snapshot)
+        draft = snapshot["stages"][sk]["fight"]["draft"]
+        moves = draft["moves"]
+        if draft["lines"]:
+            written = self.agents.write_lines(stage=sk, lines=draft["lines"], recent=draft["recent"])
+            for line in draft["lines"]:
+                moves[line["i"]]["text"] = written.get(line["i"])
+
+        def apply(room):
+            room["stages"][sk]["fight"].update(draft=None, prefix=[], queue=moves)
+            room["next_at"] = time.time() + self.fight_delay
+        return apply
+
+    def speak(self, snapshot):
+        """발언 하나를 대화방에 내보내고, 탈락 · 결론을 반영한다."""
+        sk = cur_key(snapshot)
+
+        def apply(room):
+            stage = room["stages"][sk]
+            fight = stage["fight"]
+            move = fight["queue"].pop(0)
+            say(room, sk, move)
+            effect = move.get("effect") or {}
+            if effect.get("out"):
+                for ident in effect["out"]:
+                    fight["out"][ident] = effect["why"]
+                fight["alive"] = [ident for ident in fight["alive"] if ident not in effect["out"]]
+            pending = effect.get("pending") or {}
+            if pending.get("type") == "result":
+                finish(room, sk, pending["id"], "fight", pending["score"])
+            elif pending.get("type") == "tie":
+                start_tie(room, sk, pending["ids"], pending["score"])
+            elif pending.get("type") == "empty":
+                start_relax(room, sk)
+            if stage["phase"] == "fight" and fight["queue"]:
+                room["next_at"] = time.time() + self.fight_delay
+        return apply

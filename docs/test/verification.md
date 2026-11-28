@@ -1,0 +1,47 @@
+# 검증 방법
+
+시험은 가짜 AI와 가짜 장소 데이터(`tests/fixtures.py`)로 진행 흐름, 조율 규칙, 저장과 복구를 확인한다. 실제 AI · 장소 API 연결은 따로 점검한다.
+
+## 실행
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+방은 시험마다 임시 폴더의 SQLite에 저장한다. 실행기(스케줄러 스레드)를 실제로 켜고 돌린다.
+
+| 파일 | 확인하는 것 |
+| --- | --- |
+| `test_setup.py` | 키가 없으면 방을 만들 수 없다(규칙 기반으로 대신 돌아가지 않는다), AI 제공사 선택, 모드 결정 |
+| `test_agents_flow.py` | 질문지 · 대화 · 조건 정리 · 후보 탐색 · 검증 · 발언이 모두 AI Agent를 거친다. AI가 실패하면 멈추고 다시 시도하면 이어 간다 |
+| `test_normal_mode.py` | 세 단계 진행, 미확인 조건, 조건 표시는 사용자가 고른다, 개인에게만 되묻기, 동률, 통과 후보 없음 |
+| `test_fighter_mode.py` | 주장 강도 · 말투는 결과를 바꾸지 않는다, 개입 규칙, 직접 정한 말투, 조건을 푼 뒤 싸움 이어 가기 |
+| `test_stay_prices.py` | 숙박 요금 조회와 대조, 여행지 경계로 숙소 가르기, 이름 · 좌표로 요금 붙이기 |
+| `test_geo.py` | 여행지 위치 찾기, OpenStreetMap에서 못 찾으면 Google Places로 |
+| `test_overseas.py` | 현지 통화 가격대의 환산, Google 호텔을 쓸 수 없을 때의 숙소 찾기 |
+| `test_http.py` | 주소, 입출력 형식, 오류 응답, 상태 조회의 `stamp`, 다시 입장, 다른 출처 거절 |
+| `test_room_recovery.py` | 재시작 뒤 저장된 단계부터 이어 가기, 작업 임대와 만료, 동시 제출, 오래된 방 정리 |
+
+## 실제 연결 점검
+
+```powershell
+python scripts/check_live_providers.py
+```
+
+AI 한 번, OpenStreetMap 한 번, Google Places 한 번, 조건 검증 한 번, 숙박 요금 조회 한 번을 실제로 호출한다. 소액의 사용량이 발생한다.
+
+## 화면 확인
+
+```powershell
+python scripts/mock_server.py
+```
+
+키 없이 화면과 흐름을 본다. 가짜 AI라서 대리인의 말이 "발언 지시" 그대로 나온다.
+
+## LangGraph 그림
+
+```powershell
+python docs/langraph/export_graph.py
+```
+
+컴파일된 그래프에서 노드와 edge를 읽어 `docs/langraph/travel-graph.svg`를 만든다. 그래프가 바뀌었는데 그림을 고치지 않으면 실패한다. `travel-graph.png`는 이 SVG를 브라우저로 그린 것이다.

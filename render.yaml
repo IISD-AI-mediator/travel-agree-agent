@@ -1,0 +1,34 @@
+# Render 배포 설정 (Blueprint). Render 대시보드 → New → Blueprint → 이 저장소를 고르면 아래대로 만들어진다.
+# 키는 여기에 적지 않는다. sync: false인 항목은 처음 만들 때 Render 화면에서 값을 입력한다.
+services:
+  - type: web
+    name: travel-agree-agent
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: waitress-serve --listen=0.0.0.0:$PORT --threads=8 travel_app.wsgi:app
+    healthCheckPath: /healthz
+    # 방은 DB에 저장한다. DATABASE_URL이 없으면 인스턴스 디스크의 SQLite를 쓰는데, 무료 인스턴스의 디스크는 재시작 때 지워진다.
+    # 방을 남기려면 Render PostgreSQL을 만들고 아래 DATABASE_URL 항목의 주석을 푼다. SQLite를 쓰는 동안에는 인스턴스를 하나만 둔다
+    numInstances: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.9
+      # - key: DATABASE_URL
+      #   fromDatabase:
+      #     name: travel-agree-postgres
+      #     property: connectionString
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
+      - key: SERPAPI_API_KEY
+        sync: false
+# databases:
+#   - name: travel-agree-postgres
+#     plan: free
+#     databaseName: travel
+#     user: travel_app
+#     ipAllowList: []
