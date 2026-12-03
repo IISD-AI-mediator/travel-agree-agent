@@ -18,6 +18,8 @@ services:
       #   fromDatabase:
       #     name: travel-agree-postgres
       #     property: connectionString
+      - key: AI_PROVIDER
+        value: gemini
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL

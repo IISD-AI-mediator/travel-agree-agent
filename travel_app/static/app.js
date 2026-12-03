@@ -118,7 +118,7 @@ function ErrorCard({ error, act }) {
   const [busy, setBusy] = useState(false);
   return html`
     <div class="errcard" role="alert">
-      <b>${error.step === "questions" ? "질문을 준비하지 못했어요" : error.step === "search" ? "후보를 찾거나 검증하지 못했어요" : "대리인의 발언을 받지 못했어요"}</b>
+      <b>${error.step === "judge" ? "AI 판사의 판단을 받지 못했어요" : error.step === "questions" ? "질문을 준비하지 못했어요" : error.step === "search" ? "후보를 찾거나 검증하지 못했어요" : "대리인의 발언을 받지 못했어요"}</b>
       <p>${error.message}</p>
       <button class="btn sm" disabled=${busy} onClick=${async () => { setBusy(true); await act("retry"); setBusy(false); }}>다시 시도</button>
     </div>`;
@@ -656,7 +656,7 @@ function Coord({ view, act, frame }) {
     : sheet === 'ask' && co.ask ? html`<${AskModal} ask=${co.ask} act=${act} onClose=${() => setSheet(null)} />` : null;
   return html`
     <${Frame} ...${frame} overlay=${overlay} footer=${html`<button class="btn ghost" onClick=${() => setSheet('conds')}>내 조건 보기</button>`}>
-      <h1>Agent가 조율 중이에요</h1>
+      <h1>${cur.judging ? 'AI 판사가 검토 중이에요' : 'Agent가 조율 중이에요'}</h1>
       <p class="sub">조건과 선호를 모아 추천 후보를 비교하고 있어요.</p>
       <div class="card" style="margin-top:22px">
         <div class="rw"><span class="k">Agent 조율</span><span class="v">${co.round}회차 · 최대 ${co.max}회</span></div>
@@ -670,7 +670,7 @@ function Coord({ view, act, frame }) {
           <button class="btn ghost sm" onClick=${() => setSheet('ask')}>질문 보기</button>
         </div>`}
       ${co.status === 'ask' && !co.ask && html`<p class="note">다른 참여자가 Agent의 추가 질문에 답하고 있어요.</p>`}
-      ${co.status !== 'ask' && !cur.error && html`<div class="status"><div class="spin"></div>${!searching ? '검증 결과로 후보를 비교하고 있어요.' : cur.search === 'verify' ? '실제 장소 정보로 각 조건을 검증하고 있어요.' : '조건에 맞는 실제 장소를 찾고 있어요.'}</div>`}
+      ${co.status !== 'ask' && !cur.error && html`<div class="status"><div class="spin"></div>${cur.judging ? 'AI 판사가 조건과 검증 근거를 검토하고 있어요.' : !searching ? '검증 결과로 후보를 비교하고 있어요.' : cur.search === 'verify' ? '실제 장소 정보로 각 조건을 검증하고 있어요.' : '조건에 맞는 실제 장소를 찾고 있어요.'}</div>`}
     <//>`;
 }
 
@@ -709,7 +709,7 @@ function Pick({ view, act, frame }) {
       overlay=${detail && html`<${DetailSheet} cand=${detail} kicker="Agent 추천 후보" why=${`꼭 지켜요 조건을 위반하지 않은 후보예요. 조건 일치도는 ${detail.level}이에요.`} onClose=${() => setDetail(null)} />`}
       footer=${html`<button class="btn" disabled=${!sel.length} onClick=${() => act('picks', { ids: sel })}>선택 보내기</button>`}>
       <h1>괜찮은 곳을 골라주세요</h1>
-      <p class="sub">Agent 추천 후보 중 여러 곳을 골라도 돼요.</p>
+      <p class="sub">AI 판사가 검토한 추천 후보 중 여러 곳을 골라도 돼요.</p>
       <div style="margin-top:20px">
         ${cur.pick.cands.map((c) => html`
           <div class=${`cand${sel.includes(c.id) ? ' on' : ''}`} role="checkbox" aria-checked=${sel.includes(c.id)} tabindex="0"
@@ -726,7 +726,7 @@ function Pick({ view, act, frame }) {
 
 const HOW = {
   rank: null,
-  fight: (r) => `꼭 지켜요 조건을 위반하지 않았고, 조건 일치도가 가장 높아요${r.score ? ` (${r.score.s}/${r.score.t})` : ''}.`,
+  fight: (r) => r.judge ? r.judge.rationale : `꼭 지켜요 조건을 위반하지 않았고, 조건 일치도가 가장 높아요${r.score ? ` (${r.score.s}/${r.score.t})` : ''}.`,
   random: (r) => `${(r.tied || []).join(', ')}의 조건 일치도가 같아서, 투표 결과에 따라 무작위로 골랐어요.`,
   talk: (r) => `${(r.tied || []).join(', ')}의 조건 일치도가 같아서, 직접 이야기해서 정했어요.`,
   nomatch: () => '조건이 모두 맞는 곳이 없어서, 가장 가까운 후보 중에 직접 이야기해서 정했어요.',
@@ -771,8 +771,12 @@ function Result({ view, act, frame }) {
       <div class="hr"></div>
       <${Facts} cand=${r.cand} />
       <div class="hr"></div>
-      <div class="sec">${r.how === 'fight' ? '결론 이유' : '정한 방법'}</div>
+      <div class="sec">${r.how === 'fight' && r.judge ? 'AI 판사의 판단' : r.how === 'fight' ? '결론 이유' : '정한 방법'}</div>
       <p style="font-size:14.5px">${why}</p>
+      ${r.how === 'fight' && r.judge?.evidence?.length > 0 && html`
+        <div class="judge-evidence">${r.judge.evidence.map((e) => html`
+          <div><b>${e.candidate} · ${e.condition}</b><span>${({ ok: '충족', violate: '위반', unknown: '미확인' })[e.status]}${e.basis ? ` — ${e.basis}` : ''}</span></div>`)}
+        </div>`}
       ${unknown}
     <//>`;
 }
@@ -925,14 +929,14 @@ function Fight({ view, act, frame, f, phase, done, onConclude }) {
             return html`<div class="priv" key=${`p${it.priv.after}:${it.priv.mine}`}><div class="cap"><span class="lock" style="margin:0">나에게만 보여요</span></div><div class="q">나: ${it.priv.mine}</div><div class="a">내 대리인: ${it.priv.reply}</div></div>`;
           }
           const m = it.m;
-          if (m.who === 'coord') return html`<div class=${`sys ${m.kind}`} key=${`m${m.id}`}>${m.kind === 'coord' ? '조율 Agent · ' : ''}${m.text}</div>`;
+          if (m.who === 'coord') return html`<div class=${`sys ${m.kind}`} key=${`m${m.id}`}>${m.kind === 'judge' ? 'AI 판사 · ' : m.kind === 'coord' ? '조율 Agent · ' : ''}${m.text}</div>`;
           return html`
             <div class=${`fmsg${m.mine ? ' me' : ''}`} key=${`m${m.id}`}>
               <span class="av">${m.name.slice(0, 1)}</span>
               <div><div class="who">${m.mine ? '내 대리인' : `${m.name}의 대리인`}</div><div class="bub">${m.text}</div></div>
             </div>`;
         })}
-        ${phase === 'fight' && !error && f.msgs.length > 0 && html`<div class="sys thinking" key="thinking">대리인들이 다음 말을 고르고 있어요 <span class="dots">•••</span></div>`}
+        ${phase === 'fight' && !error && f.msgs.length > 0 && html`<div class="sys thinking" key="thinking">${f.judging ? 'AI 판사가 근거와 주장을 검토하고 있어요' : '대리인들이 다음 말을 고르고 있어요'} <span class="dots">•••</span></div>`}
       </div>
     <//>`;
 }

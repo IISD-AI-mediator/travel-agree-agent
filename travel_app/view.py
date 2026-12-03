@@ -6,6 +6,7 @@
 
 from . import decisions
 from .domain import STAGES, STAGE_LABEL, fmt_day, grouped, half_up, limit_label, plain_number, trip_text
+from .store import step_of
 
 
 def _stars(cand):
@@ -123,6 +124,7 @@ def result_view(room, sk, me):
         "rankOnly": room["mode"] == "normal" and sk == "food",  # 일반 모드 음식점은 순위만 보여 준다
         "cand": cand_view(room, sk, result["candId"], mine),
         "score": result["score"], "unknown": list(dict.fromkeys(unknown)),
+        "judge": judge_view(room, sk, me, result.get("judge")),
         "ranking": [{"rank": i + 1, "cand": cand_view(room, sk, row["id"], mine), "picks": row["picks"], "total": total,
                      "level": decisions.score_label(row)} for i, row in enumerate(result["ranking"])]
         if result["ranking"] else None,
@@ -144,6 +146,25 @@ def public_view(room):
             "trip": trip_text(room["trip"]), "closed": room["closed"], "people": len(room["parts"])}
 
 
+def judge_view(room, sk, me, verdict):
+    if not verdict or not me:
+        return None
+    if room["mode"] != "fighter":
+        # LLM의 자유서술에는 다른 참여자의 비공개 조건이 섞일 수 있어 일반 모드에는 보내지 않는다.
+        return {"action": verdict["action"], "rationale": "AI 판사가 검증 결과를 검토해 추천 후보를 정리했어요.",
+                "evidence": []}
+    stage = room["stages"][sk]
+    conds = {c["vkey"]: c for p in room["parts"] for c in _mine(p, sk)}
+    evidence = []
+    for ref in verdict["evidence"]:
+        cand, cond = room["cands"].get(ref["candidate"]), conds.get(ref["condition"])
+        if cand and cond:
+            evidence.append({"candidate": cand["name"], "condition": cond["label"],
+                             "status": decisions.stat(stage["matrix"], cond, cand),
+                             "basis": (decisions.cell_of(stage["matrix"], cond, cand) or {}).get("basis", "")})
+    return {"action": verdict["action"], "rationale": verdict["rationale"], "evidence": evidence}
+
+
 def fight_view(room, me, sk):
     """싸움 기록. 파이터 모드에서는 대리인들의 발언과 조건이 모든 참여자에게 그대로 보인다"""
     stage = room["stages"][sk]
@@ -161,6 +182,7 @@ def fight_view(room, me, sk):
                    "conds": [{"label": cond["label"], "level": cond["level"]} for cond in _mine(part, sk)]}
                   for part in room["parts"]],
         "canIntervene": stage["phase"] == "fight" and not mine["intervened"] and not stage["error"],
+        "judging": bool(stage.get("judgePending")),
     }
 
 
@@ -181,6 +203,7 @@ def build_view(room, pid, provider):
         "stay": picked["stay"]["name"] if picked.get("stay") else None,
         "preparing": not stage["questions"],      # 질문 설계 Agent가 질문지를 만드는 중
         "error": stage["error"],                  # AI나 장소 API 호출이 실패했을 때: {step, message}
+        "judging": step_of(room) == "supervisor",
         "search": (stage["search"] or {}).get("step"),  # find → verify → done
         "questions": [] if ps["submitted"] or not stage["questions"] else stage["questions"],
         "my": {

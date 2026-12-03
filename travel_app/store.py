@@ -1,7 +1,7 @@
 """One short transaction per room update. SQLite and PostgreSQL persist the same room state.
 
 01 방 만들기 → 02 초대·입장 → (03 의견 입력 → 04 내 조건 확인 → 05 후보 탐색·검증·조율 → 06 결과) × 여행지·숙소·음식점
-말하고 듣는 일은 AI Agent(agents.py)가, 장소 데이터는 장소 API가, 통과·탈락·결론은 decisions.py가 맡는다.
+말하고 듣는 일과 판정은 AI Agent가, 장소 데이터는 장소 API가, 필수조건과 허용 후보 검증은 코드가 맡는다.
 """
 
 import copy
@@ -54,7 +54,7 @@ def new_stage(key):
         "matrix": {},                    # 필수조건 검증 결과: 후보 id → {조건 vkey → {status, value, basis}}
         "search": None, "error": None,
         "coord": None, "fight": None, "pick": None, "relax": None, "tie": None, "nomatch": None,
-        "ranking": None, "result": None,
+        "ranking": None, "result": None, "judge": None, "judgePending": False,
     }
 
 
@@ -200,7 +200,10 @@ def start_relax(room, sk):
 
 def refight(room, sk, head):
     """조건이나 설정이 바뀌었을 때: 계획해 둔 발언을 버리고 후보를 다시 확인한다. head는 다음 장면 맨 앞에 넣을 수"""
+    # 입력 뒤에도 노드 이름이 같을 수 있다. 이미 계산 중이던 장면/판결은 버리도록 버전을 올린다.
+    room["revision"] += 1
     stage = room["stages"][sk]
+    stage["judge"], stage["judgePending"] = None, False
     fight = stage["fight"]
     fight["epoch"] += 1
     fight["queue"], fight["draft"] = [], None
@@ -228,6 +231,7 @@ def finish(room, sk, cand_id, how, score):
     conds = conds_of(room, sk)
     stage["result"] = {
         "candId": cand_id, "how": how, "score": score or None, "ranking": stage["ranking"],
+        "judge": stage.get("judge"),
         "tied": stage["tie"]["cands"] if stage["tie"] else None,
         # 꼭 지켜요 조건 중 데이터로 확인하지 못한 것: 직접 확인하도록 알린다
         "unknown": [{"pid": cond["pid"], "label": cond["label"]}
@@ -251,6 +255,8 @@ def step_of(room):
         return None
     if not stage["questions"]:
         return "design_questions"
+    if stage.get("judgePending"):
+        return "supervisor"
     if stage["phase"] == "search":
         if stage["pool"]:
             return "verify_conditions"
@@ -258,7 +264,9 @@ def step_of(room):
     if stage["phase"] == "coord":
         if stage["coord"]["status"] == "ask":
             return None
-        return "recommend" if stage["coord"]["open"] else "compare"
+        if stage["coord"]["open"]:
+            return "recommend" if (stage.get("judge") or {}).get("action") == "recommend" else "supervisor"
+        return "compare"
     if stage["phase"] == "fight":
         fight = stage["fight"]
         return "speak" if fight["queue"] else "write_lines" if fight["draft"] else "plan_beat"

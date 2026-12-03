@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 from travel_app.agents import build_verifier
 from travel_app.graph import Workflow
 
-WIDTH, HEIGHT = 1500, 900
+WIDTH, HEIGHT = 1500, 1100
 START, END = "__start__", "__end__"
 INK, MUTED, RULE, PAPER = "#1c2b33", "#52646b", "#b4c0c4", "#f7f7f3"
 KINDS = {"llm": ("#1f5fa8", "#e8f0fa", "AI 호출"), "rule": ("#4b5a60", "#eef0f0", "규칙 계산"),
@@ -27,10 +27,11 @@ NODES = {
     "fetch_places": (640, 300, "api", "실제 장소 가져오기", "OpenStreetMap · Google 호텔 · Places"),
     "verify_conditions": (950, 300, "llm", "후보 × 조건 검증", "충족 · 위반 · 미확인과 근거"),
     "compare": (330, 470, "rule", "조율 회차 열기", "일반 모드: 회차를 알리고 잠시 기다림"),
-    "recommend": (640, 470, "rule", "통과 후보 판단", "되묻기 · 추천 · 조건 풀기로 갈림"),
+    "recommend": (640, 470, "rule", "추천 후보 제시", "AI 판사의 선택 검증 → 참여자 선택"),
     "plan_beat": (330, 640, "rule", "장면 계획", "파이터 모드: 누가 무엇을 할지"),
     "write_lines": (640, 640, "llm", "발언 쓰기", "대리인 Agent: 주장 강도 · 말투"),
     "speak": (950, 640, "rule", "발언 내보내기", "탈락 · 결론 반영, 발언 간격마다 한 번"),
+    "supervisor": (640, 860, "llm", "AI 판사", "검증표 · 공개 토론으로 다음 행동 판단"),
 }
 # 그림에 선으로 그리는 edge: (출발, 도착) → 경로
 FLOW = {
@@ -38,7 +39,10 @@ FLOW = {
     ("fetch_places", "verify_conditions"): "M890 346 H946",
     ("verify_conditions", "compare"): "M1075 392 V430 H455 V466",
     ("verify_conditions", "plan_beat"): "M1130 392 V600 H455 V636",
-    ("compare", "recommend"): "M580 516 H636",
+    ("compare", "supervisor"): "M455 562 V906 H636",
+    ("supervisor", "recommend"): "M890 906 H1225 V516 H894",
+    ("supervisor", "speak"): "M840 860 V832 H1075 V736",
+    ("speak", "supervisor"): "M1000 732 V810 H740 V856",
     ("plan_beat", "write_lines"): "M580 686 H636",
     ("write_lines", "speak"): "M890 686 H946",
     ("speak", "speak"): "M1110 732 V770 H1160 V736",
@@ -135,7 +139,8 @@ def export(output):
     text(root, 1260, 340, "answers 리듀서로 모은다", 13, 400, MUTED)
     path(root, "M1200 320 H1242", KINDS["llm"][0], "2 5")
 
-    text(root, 40, 862, "점선: 조건부 edge.  resume은 어느 노드로든 들어갈 수 있고, 모든 노드는 호출을 끝낼 수 있다 (사람의 입력 · 발언 간격 · 오류를 기다릴 때).",
+    path(root, "M266 232 H298 V906 H636", dash="6 5")
+    text(root, 40, 1062, "점선: 조건부 edge. resume은 어느 노드로든 진입한다. 판사는 추천·최종판결 또는 사용자 응답 대기로 분기한다.",
          14, 400, MUTED)
     output.mkdir(parents=True, exist_ok=True)
     target = output / "travel-graph.svg"

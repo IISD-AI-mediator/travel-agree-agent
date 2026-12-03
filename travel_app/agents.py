@@ -40,6 +40,11 @@ OPS_SCHEMA = obj({"ops": arr(obj({
     "cond": INT, "value": NUM_OR_NULL, "level": INT_OR_NULL, "text": STR_OR_NULL}))})
 
 
+JUDGE_SCHEMA = obj({"action": one_of("recommend", "ask", "relax", "decide", "tie"),
+                    "candidate_ids": arr(STR), "rationale": STR,
+                    "evidence": arr(obj({"candidate": STR, "condition": STR}))})
+
+
 class VerifyState(TypedDict, total=False):
     jobs: list[dict]
     answers: Annotated[list[dict], operator.add]
@@ -81,6 +86,19 @@ class Agents:
     def __init__(self, model):
         self.model = model
         self.verifier = build_verifier(model)
+
+    def judge(self, case):
+        from .supervisor import validate_verdict
+
+        def valid(out):
+            validate_verdict(out, case)
+            return True
+
+        out = self.model.generate(
+            "judge", system=prompts.judge_prompt(),
+            messages=[{"role": "user", "content": dumps(case)}], schema=JUDGE_SCHEMA,
+            max_tokens=6000, timeout=90, payload=case, check=valid)
+        return validate_verdict(out, case)
 
     # ---------- 질문 설계 Agent ----------
 

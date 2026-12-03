@@ -1,7 +1,7 @@
 """실제 키로 연결을 점검한다.  실행: python scripts/check_live_providers.py
 
 다른 AI를 시험하려면 AI_PROVIDER=openai처럼 환경변수를 주고 실행한다.
-AI 한 번, OpenStreetMap 한 번, Google Places 한 번, 조건 검증 한 번, 숙박 요금 조회(SerpApi) 한 번을 실제로 호출하므로 소액의 사용량이 발생한다.
+질문·검증·AI 판사, OpenStreetMap, Google Places, 숙박 요금 조회를 실제로 호출하므로 소액의 사용량이 발생한다.
 """
 
 import sys
@@ -97,6 +97,7 @@ def main():
                 {"key": "b", "label": "해산물 제외", "type": "avoid", "limit": None},
             ]
             matrix = agents.verify(stage="food", origin="서울", dest="강릉", cands=found["cands"], conds=conds)
+            found["matrix"], found["conditions"] = matrix, conds
 
             def cell(cand, cond):
                 judged = matrix[cand["id"]][cond["key"]]
@@ -104,6 +105,19 @@ def main():
                 return f'{cond["label"]} → {judged["status"]}{value} · {judged["basis"]}'
             return "\n  ".join(f'{c["name"]}: {" | ".join(cell(c, k) for k in conds)}' for c in found["cands"])
         step("필수조건 검증 — 실제 장소 데이터로 조건 판정", verify)
+        if found.get("matrix"):
+            def judge():
+                from travel_app.store import new_stage
+                from travel_app.supervisor import case_for
+                conds = [{**c, "vkey": c["key"], "id": c["key"], "pid": "p1", "level": "must"}
+                         for c in found["conditions"]]
+                stage = {**new_stage("food"), "pool": found["cands"], "matrix": found["matrix"],
+                         "coord": {"round": 3, "declined": []}}
+                room = {"stageIdx": 2, "mode": "normal", "stages": {"food": stage},
+                        "parts": [{"id": "p1", "name": "연결 점검", "st": {"food": {"conds": conds}}}]}
+                result = agents.judge(case_for(room))
+                return f'{result["action"]}: {result["rationale"]}'
+            step("AI 판사 — 검증표를 근거로 다음 행동 선택", judge)
 
     # 숙소: Google 호텔에서 2주 뒤 1박 요금과 함께 숙소를 받아, 여행지 안에 있는 곳을 고른다 (숙소 단계는 Google Places를 쓰지 않는다)
     if setup["hotels"]:
