@@ -5,7 +5,7 @@ LLM은 허용된 행동과 후보만 선택한다. 필수조건·사용자 동�
 
 from . import decisions
 from .models import ModelError
-from .store import MAX_ROUNDS, PICK_SIZE, WANT_PASS, conds_of, cur_key
+from .store import MAX_DISCUSSION_ROUNDS, MAX_ROUNDS, PICK_SIZE, WANT_PASS, conds_of, cur_key
 
 
 def case_for(room):
@@ -13,9 +13,8 @@ def case_for(room):
     stage, mode = room["stages"][sk], room["mode"]
     conds = conds_of(room, sk)
     pool = stage["pool"]
-    if mode == "fighter":
-        alive = set(stage["fight"]["alive"])
-        pool = [cand for cand in pool if cand["id"] in alive]
+    # 토론의 말투나 이전 규칙 엔진의 선호 탈락 기록으로 후보를 제한하지 않는다.
+    # 판사는 전체 후보의 필수조건 검증 결과와 실제 공개 대화를 함께 본다.
     passing = decisions.pass_set(stage["matrix"], pool, conds)
     ranked = decisions.rank_by_score(stage["matrix"], passing, conds)
     asks = []
@@ -32,6 +31,9 @@ def case_for(room):
             allowed.append("tie")
     if not passing:
         allowed = ["relax"]
+    rounds = (stage.get("fight") or {}).get("discussionRounds", 0)
+    if mode == "fighter" and passing and rounds < MAX_DISCUSSION_ROUNDS:
+        allowed.append("discuss")
     candidates = []
     for cand in stage["pool"]:
         candidates.append({
@@ -46,6 +48,7 @@ def case_for(room):
     return {"stage": sk, "mode": mode, "allowed_actions": allowed, "candidates": candidates,
             "ranked_ids": [c["id"] for c in ranked], "tie_ids": tie_ids, "max_recommendations": PICK_SIZE,
             "participants": [{"id": p["id"], "name": p["name"]} for p in room["parts"]],
+            "discussion_round": rounds, "max_discussion_rounds": MAX_DISCUSSION_ROUNDS,
             "asks": asks,
             "discussion": [{"speaker": m["who"], "text": m["text"]}
                            for m in (stage["fight"]["msgs"][-40:] if mode == "fighter" else [])]}
@@ -73,7 +76,24 @@ def validate_verdict(out, case):
         reject()
     if action == "tie" and (len(ids) < 2 or not set(ids) <= set(case["tie_ids"])):
         reject()
-    if action in ("ask", "relax") and ids:
+    if action in ("ask", "relax", "discuss") and ids:
+        reject()
+    turns = out.get("turns", [])
+    if not isinstance(turns, list):
+        reject()
+    if action == "discuss":
+        participants = {p["id"] for p in case["participants"]}
+        if not 1 <= len(turns) <= len(participants):
+            reject()
+        seen = set()
+        for turn in turns:
+            if (not isinstance(turn, dict) or not isinstance(turn.get("participant"), str)
+                    or turn["participant"] not in participants or turn["participant"] in seen
+                    or not isinstance(turn.get("instruction"), str)
+                    or not 1 <= len(turn["instruction"].strip()) <= 600):
+                reject()
+            seen.add(turn["participant"])
+    elif turns:
         reject()
     refs = {(c["id"], check["key"]) for c in case["candidates"] for check in c["checks"]}
     for ref in evidence:
@@ -87,4 +107,5 @@ def validate_verdict(out, case):
         if not any(ref["candidate"] in ids for ref in evidence):
             reject()
     return {"action": action, "candidate_ids": ids, "rationale": why.strip(),
+            "turns": [{"participant": t["participant"], "instruction": t["instruction"].strip()} for t in turns],
             "evidence": [{"candidate": r["candidate"], "condition": r["condition"]} for r in evidence]}

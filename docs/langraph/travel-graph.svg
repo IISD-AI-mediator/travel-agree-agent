@@ -48,8 +48,8 @@
   <text x="654" y="547" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">AI 판사의 선택 검증 → 참여자 선택</text>
   <rect x="330" y="640" width="250" height="92" rx="10" fill="#eef0f0" stroke="#4b5a60" stroke-width="1.5" />
   <text x="344" y="666" font-size="14" font-weight="600" fill="#4b5a60" text-anchor="start">plan_beat</text>
-  <text x="344" y="694" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">장면 계획</text>
-  <text x="344" y="717" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">파이터 모드: 누가 무엇을 할지</text>
+  <text x="344" y="694" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">발언 준비</text>
+  <text x="344" y="717" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">첫 입장 또는 판사가 정한 화자·질문</text>
   <rect x="640" y="640" width="250" height="92" rx="10" fill="#e8f0fa" stroke="#1f5fa8" stroke-width="1.5" />
   <text x="654" y="666" font-size="14" font-weight="600" fill="#1f5fa8" text-anchor="start">write_lines</text>
   <text x="654" y="694" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">발언 쓰기</text>
@@ -61,7 +61,7 @@
   <rect x="640" y="860" width="250" height="92" rx="10" fill="#e8f0fa" stroke="#1f5fa8" stroke-width="1.5" />
   <text x="654" y="886" font-size="14" font-weight="600" fill="#1f5fa8" text-anchor="start">supervisor</text>
   <text x="654" y="914" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">AI 판사</text>
-  <text x="654" y="937" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">검증표 · 공개 토론으로 다음 행동 판단</text>
+  <text x="654" y="937" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">실제 대화 검토 → 추가 중재 또는 판결</text>
   <path d="M266 196 H326" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
   <path d="M266 232 H298 V346 H326" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
   <path d="M266 232 H298 V516 H326" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />

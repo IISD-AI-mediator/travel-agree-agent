@@ -22,8 +22,8 @@ def decided(ctx, room, stage="dest"):
 
 
 class FighterModeTests(FlowCase, unittest.TestCase):
-    def test_intensity_and_tone_change_the_wording_not_the_result(self):
-        """5.1 예시"""
+    def test_personas_change_speech_and_cannot_override_a_mandatory_budget(self):
+        """고정된 모의 판사로 필수조건 보호와 말투 반영을 확인한다."""
         def run(first, second):
             ctx = self.use()
             room, (a, b) = fighter_room(ctx, [first, second])
@@ -46,14 +46,14 @@ class FighterModeTests(FlowCase, unittest.TestCase):
             return re.sub(r"^\S+ ", "", place["name"])
 
         def spoken(msgs):
-            return len([m for m in msgs if m["kind"] == "agent"])
+            return [m["text"] for m in msgs if m["kind"] == "agent"]
 
         quiet, quiet_msgs = run({"intensity": 2, "tone": 2}, {"intensity": 10, "tone": 9})
         loud, loud_msgs = run({"intensity": 10, "tone": 10}, {"intensity": 0, "tone": 0})
         self.assertEqual(kind(quiet), kind(loud), "설정이 달라도 결론은 같다")
         self.assertLessEqual(quiet["nums"]["1박 요금"], 100000, "꼭 지켜요 조건은 강도가 낮아도 지켜진다")
         self.assertIn("오션뷰", quiet["tags"], "통과한 후보 중 조건 일치도가 가장 높은 곳이 결론이다")
-        self.assertNotEqual(spoken(quiet_msgs), spoken(loud_msgs), "강도가 높으면 더 오래 버틴다")
+        self.assertNotEqual(spoken(quiet_msgs), spoken(loud_msgs), "설정에 따라 실제 발언은 달라진다")
 
     def test_intervention_only_loosens_or_restyles_and_counts_once_per_stage(self):
         ctx = self.use(fight_delay=0.04)

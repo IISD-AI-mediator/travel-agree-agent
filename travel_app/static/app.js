@@ -559,7 +559,7 @@ function Persona({ view, act, frame, onClose }) {
     <${Frame} ...${frame} back=${onClose} footer=${html`<button class="btn" onClick=${save}>이 설정으로 하기</button>`}>
       <div class="kicker">대리인 Agent 설정</div>
       <h1>내 대리인은${'\n'}어떻게 싸울까요?</h1>
-      <div class="notice">주장 강도와 말투는 말하는 방식만 바꾸고 결과에는 영향이 없어요. 말투는 숫자로 고르거나 글로 직접 쓸 수 있어요. 결과는 꼭 지켜요 / 양보 가능해요 표시로 정해져요.</div>
+      <div class="notice">주장 강도와 말투는 대리인의 발언에 반영돼요. AI 판사는 대화와 조건을 함께 검토해 조율하며, 꼭 지켜요 조건을 위반한 후보는 선택하지 않아요. 말투는 숫자로 고르거나 글로 직접 쓸 수 있어요.</div>
       <${Range} title="주장 강도" desc="의견을 얼마나 강하게 내는가" lo="약하게" hi="강하게" value=${intensity} onInput=${setI} />
       <${Range} title="말투" desc="어떤 말투로 말하는가" lo="공손하고 부드럽게" hi="거칠고 직설적으로" value=${tone} onInput=${setT} />
       <label class="label" for="style">말투 직접 쓰기 · 선택</label>

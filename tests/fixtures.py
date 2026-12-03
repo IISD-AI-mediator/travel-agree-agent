@@ -280,7 +280,7 @@ class FakeModel:
         candidates = [c for c in p["candidates"] if not ids or c["id"] in ids]
         evidence = [{"candidate": c["id"], "condition": c["checks"][0]["key"]}
                     for c in candidates if c["checks"]][:4]
-        return {"action": action, "candidate_ids": ids,
+        return {"action": action, "candidate_ids": ids, "turns": [],
                 "rationale": "검증표의 필수조건과 선호 일치도를 검토한 판정입니다.", "evidence": evidence}
 
     def parseIntervention(self, p):

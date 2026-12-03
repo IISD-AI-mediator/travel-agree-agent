@@ -158,6 +158,8 @@ def new_fight():
         "msgs": [],
         "epoch": 0,        # 개입 · 조건 변경이 생기면 올린다. 계획해 둔 발언은 버린다
         "beats": 0,
+        "nextTurns": [],       # AI 판사가 지정한 다음 화자와 질문
+        "discussionRounds": 0,
         "spoke": {},
         "favorite": {},
         "rechecked": False,

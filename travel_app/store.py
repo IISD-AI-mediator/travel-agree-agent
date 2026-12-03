@@ -22,6 +22,7 @@ from .notices import notice
 
 MAX_ROUNDS = 3     # 일반 모드 조율 횟수
 MAX_BEATS = 40     # 파이터 모드 안전장치
+MAX_DISCUSSION_ROUNDS = 6  # 판사가 추가 대화를 요청할 수 있는 횟수
 PICK_SIZE = 5      # 일반 모드에서 보여 주는 추천 후보 수
 WANT_PASS = 3      # 통과 후보가 이보다 적으면 개인에게 되묻는다
 DEST_COUNT = 8     # 여행지 후보 수
@@ -212,6 +213,7 @@ def refight(room, sk, head):
         fight["phase"] = "must"
     fight["rechecked"] = True
     fight["beats"] = 0
+    fight["nextTurns"], fight["discussionRounds"] = [], 0
 
     def names(ids):
         return [room["cands"][ident]["name"] for ident in ids]

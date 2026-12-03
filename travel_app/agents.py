@@ -40,8 +40,9 @@ OPS_SCHEMA = obj({"ops": arr(obj({
     "cond": INT, "value": NUM_OR_NULL, "level": INT_OR_NULL, "text": STR_OR_NULL}))})
 
 
-JUDGE_SCHEMA = obj({"action": one_of("recommend", "ask", "relax", "decide", "tie"),
+JUDGE_SCHEMA = obj({"action": one_of("recommend", "ask", "relax", "discuss", "decide", "tie"),
                     "candidate_ids": arr(STR), "rationale": STR,
+                    "turns": arr(obj({"participant": STR, "instruction": STR})),
                     "evidence": arr(obj({"candidate": STR, "condition": STR}))})
 
 
@@ -254,7 +255,9 @@ class Agents:
         """
         speeches = [{"i": line["i"], "화자": f'{line["speaker"]}의 대리인', "주장_강도": line["intensity"],
                      "말투": line["tone"], **({"직접_정한_말투": line["style"]} if line.get("style") else {}),
-                     "지시": line["direction"]} for line in lines]
+                     "지시": line["direction"],
+                     **({"내_확인조건": line["conditions"], "후보_검증표": line["candidates"]}
+                        if "conditions" in line else {})} for line in lines]
 
         def complete(out):
             written = {tidy(item.get("i")) for item in _items(out, "lines") if _text(item.get("text"))}

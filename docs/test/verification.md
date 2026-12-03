@@ -21,6 +21,7 @@ python -m unittest discover -s tests -v
 | `test_overseas.py` | 현지 통화 가격대의 환산, Google 호텔을 쓸 수 없을 때의 숙소 찾기 |
 | `test_http.py` | 주소, 입출력 형식, 오류 응답, 상태 조회의 `stamp`, 다시 입장, 다른 출처 거절 |
 | `test_supervisor.py` | 실제 판사 분기, AI가 선택한 순서·결론 적용, 잘못된 후보·근거 차단, 비공개 정보, 재시도와 개입 도중 판정 폐기 |
+| `test_mediation.py` | 실제 발언이 다음 대리인과 판사에게 전달되는지, 판사의 추가 질문·화자 지정·재판정, 잘못된 화자 차단, 추가 대화 상한 |
 | `test_room_recovery.py` | 재시작 뒤 저장된 단계부터 이어 가기, 작업 임대와 만료, 동시 제출, 오래된 방 정리 |
 
 ## 실제 연결 점검
