@@ -17,7 +17,7 @@ python -m unittest discover -s tests -v
 | `test_normal_mode.py` | 세 단계 진행, 미확인 조건, 조건 표시는 사용자가 고른다, 개인에게만 되묻기, 동률, 통과 후보 없음 |
 | `test_fighter_mode.py` | 주장 강도 · 말투는 결과를 바꾸지 않는다, 개입 규칙, 직접 정한 말투, 조건을 푼 뒤 싸움 이어 가기 |
 | `test_stay_prices.py` | 숙박 요금 조회와 대조, 여행지 경계로 숙소 가르기, 이름 · 좌표로 요금 붙이기 |
-| `test_geo.py` | 여행지 위치 찾기, OpenStreetMap에서 못 찾으면 Google Places로 |
+| `test_geo.py` | 여행지 위치 찾기, OpenStreetMap에서 못 찾으면 Gemini 지도 검색 호출 |
 | `test_overseas.py` | 현지 통화 가격대의 환산, Google 호텔을 쓸 수 없을 때의 숙소 찾기 |
 | `test_http.py` | 주소, 입출력 형식, 오류 응답, 상태 조회의 `stamp`, 다시 입장, 다른 출처 거절 |
 | `test_room_recovery.py` | 재시작 뒤 저장된 단계부터 이어 가기, 작업 임대와 만료, 동시 제출, 오래된 방 정리 |
@@ -28,7 +28,7 @@ python -m unittest discover -s tests -v
 python scripts/check_live_providers.py
 ```
 
-AI 한 번, OpenStreetMap 한 번, Google Places 한 번, 조건 검증 한 번, 숙박 요금 조회 한 번을 실제로 호출한다. 소액의 사용량이 발생한다.
+AI, OpenStreetMap, Gemini 지도 검색, 조건 검증, 숙박 요금 조회의 실제 사용량이 발생한다.
 
 ## 화면 확인
 

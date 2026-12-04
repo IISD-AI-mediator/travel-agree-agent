@@ -167,8 +167,7 @@ class Workflow:
     def find_destinations(self, snapshot, proposed):
         """AI가 제안한 여행지가 실제로 있는 곳인지 지도에서 확인하고 위치를 붙인다.
 
-        지명의 위치는 OpenStreetMap에 묻는다 (geo.py). 여행지 단계에는 평점 · 가격이 필요 없으므로
-        Google Places의 하루 한도는 숙소 · 음식점 검색에 남겨 둔다. OpenStreetMap에서 못 찾았을 때만 Google Places에 묻는다
+        지명의 위치는 OpenStreetMap에 먼저 묻는다 (geo.py). 못 찾았을 때만 Gemini로 지도 검색을 한다.
         """
         errors, found = [], {}
 
@@ -221,8 +220,7 @@ class Workflow:
             return (distance_km(center, cand.get("location")) or 0) <= km
 
         if priced:
-            # 숙소는 Google 호텔에서만 찾는다. 이름 · 좌표 · 요금 · 평점 · 시설이 모두 거기에 있어서 Google Places를 부를 필요가 없다
-            # (Google Places의 하루 한도는 음식점 검색에 남겨 둔다)
+            # Google 호텔에서 여행지 안의 숙소를 요금과 함께 충분히 찾으면 지도 검색을 생략한다
             try:
                 listed = self.hotels.search_stays(queries, trip["checkIn"], trip["nights"], adults)
                 stays = [cand for cand in listed if in_dest(cand)]
@@ -230,7 +228,7 @@ class Workflow:
                     return {"stayPriced": True, "pool": stays[:PLACE_COUNT]}
             except HotelsError as error:
                 # Google 호텔을 못 쓰면(월 한도 등) 지도 검색으로 대신한다. 요금은 없으므로 요금 조건은 미확인이 된다
-                log.warning("[stay] Google 호텔을 쓰지 못해 Google Places로 숙소를 찾아요: %s", error)
+                log.warning("[stay] Google 호텔을 쓰지 못해 Gemini로 숙소를 찾아요: %s", error)
                 priced = False
             # 여행지 안의 숙소가 3곳이 안 되면 아래에서 지도 검색 결과와 합친다
 
@@ -263,7 +261,6 @@ class Workflow:
         extra = self.hotels.attach_prices(pool, queries, trip["checkIn"], trip["nights"], adults)["extra"]
         both = [cand for cand in pool if cand.get("stayPrice") and in_region(cand)]
         # Google 호텔에만 있는 숙소는 주소가 없으므로 중심에서 가까운 곳만 받는다
-        # (지도에서 하나씩 다시 찾으면 주소를 붙일 수 있지만, Google Places 하루 사용 한도를 아끼려고 하지 않는다)
         only = [cand for cand in extra if in_region(cand)]
         # 순서: 양쪽에 다 있고 요금이 확인된 곳 → Google 호텔에만 있는 요금 확인된 곳 → 요금을 못 찾은 곳
         ordered = [*both, *only, *(cand for cand in pool if not cand.get("stayPrice") and in_region(cand))]

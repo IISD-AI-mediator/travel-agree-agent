@@ -1,7 +1,7 @@
 """지명 → 위치 — OpenStreetMap(Nominatim)
 
 여행지 단계에서는 AI가 제안한 도시가 실제로 있는지와 좌표만 알면 된다. 평점 · 가격이 필요 없으므로
-Google Places를 쓰지 않고 OpenStreetMap에 묻는다 (키 없음, 무료, 해외 포함). Google Places의 하루 한도를 숙소 · 음식점 검색에 남겨 두려는 것이다.
+OpenStreetMap을 먼저 조회한다 (키 없음, 무료, 해외 포함).
 이용 정책: 1초에 한 번만 요청, 앱을 알리는 User-Agent, 결과 캐시.  https://operations.osmfoundation.org/policies/nominatim/
 """
 
@@ -57,7 +57,7 @@ def maps_search(query):
 
 
 def to_place(hit, query):
-    """후보(Google Places 후보와 같은 모양)로 바꾼다"""
+    """조율에 쓰는 장소 후보로 바꾼다."""
     area = hit.get("geojson")
     ident = hit.get("osm_id") if hit.get("osm_id") is not None else hit.get("place_id")
     return {

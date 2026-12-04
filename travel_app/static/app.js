@@ -108,8 +108,12 @@ function Facts({ cand }) {
           </div>`)}
       </div>`}
     <div class="src">
-      ${cand.mapsUri && html`<a class="link" href=${cand.mapsUri} target="_blank" rel="noopener">지도에서 보기</a>`}
-      <span>장소 정보 · ${cand.src || 'Google Maps'}${cand.priceNote ? html`<br />${cand.priceNote}` : ''}</span>
+      ${cand.mapsUri && html`
+        <a class="link" href=${cand.mapsUri} target="_blank" rel="noopener">
+          ${cand.mapsTitle ? html`<span translate="no" style="white-space: nowrap">Google Maps</span> · ${cand.mapsTitle}` : '지도에서 보기'}
+        </a>`}
+      ${cand.mapsTitle ? (cand.priceNote && html`<span>${cand.priceNote}</span>`)
+        : html`<span>장소 정보 · ${cand.src || 'Google Maps'}${cand.priceNote ? html`<br />${cand.priceNote}` : ''}</span>`}
     </div>`;
 }
 

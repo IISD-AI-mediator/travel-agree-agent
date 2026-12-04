@@ -17,7 +17,7 @@ class SetupTests(FlowCase, unittest.TestCase):
         with self.assertRaisesRegex(Problem, "AI 키가 없어요"):
             ctx.actions.create_room({"title": "여행"})
         ctx = self.use(places=Places(""))
-        with self.assertRaisesRegex(Problem, "GOOGLE_MAPS_API_KEY"):
+        with self.assertRaisesRegex(Problem, "GEMINI_API_KEY"):
             ctx.actions.create_room({"title": "여행"})
 
     def test_provider_choice_follows_keys_and_ai_provider(self):

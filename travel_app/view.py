@@ -95,6 +95,7 @@ def cand_view(room, sk, cand_id, check_conds=()):
     return {
         "id": cand["id"], "name": cand["name"], "sub": " · ".join(bit for bit in bits if bit),
         "blurb": cand.get("summary") or None, "facts": facts, "mapsUri": cand.get("mapsUri") or None,
+        "mapsTitle": cand.get("mapsTitle"),
         "src": "Google 호텔" if cand.get("source") == "hotels" else "© OpenStreetMap" if cand.get("source") == "osm" else "Google Maps",
         "priceNote": ("요금 · Google 호텔, 조회 시점 최저가" if cand.get("stayPrice")
                       else f'원화 환산 · {fmt_day(home["date"])} 환율 (ExchangeRate-API)' if home else None),
