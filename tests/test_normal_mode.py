@@ -1,9 +1,9 @@
-"""일반 모드: 세 단계 진행, 미확인 조건, 조건 표시, 개인에게만 되묻기, 동률, 통과 후보 없음."""
+"""일반 모드: 참여자 선택, AI 추천 순서, 충돌 시 자동 파이터 전환."""
 
 import json
 import unittest
 
-from fixtures import ATTR, FlowCase
+from fixtures import ATTR, FlowCase, soon
 from travel_app.domain import Problem
 
 TWO = [{"name": "가", "fighter": False}, {"name": "나", "fighter": False}]
@@ -142,24 +142,17 @@ class NormalModeTests(FlowCase, unittest.TestCase):
         room, parts = ctx.setup(TWO)
         self.assertEqual(pick(ctx, room, parts[0], [["바다"], ["2시간"], None]), ["바다", "편도 이동 시간 2시간 이내"])
 
-    def test_few_passing_candidates_ask_only_the_owner_with_a_real_value(self):
+    def test_one_passing_candidate_still_reaches_the_recommendation(self):
         ctx = self.use()
         room, (a, b) = ctx.setup(TWO)
         ctx.act(room, a, "close")
-        # 편도 1.5시간 이내(꼭) → 가평만 통과. 2시간으로 풀면 강릉·전주가 더 통과한다
+        # 편도 1.5시간 이내에는 가평만 통과한다.
         ctx.answer(room, a, "dest", "max:편도 이동 시간:1.5:시간", {}, "must")
         ctx.answer(room, b, "dest", "")
-        ctx.until(lambda: (ctx.cur(room)["coord"] or {}).get("status") == "ask")
-        self.assertIsNone(ctx.view(room, b)["cur"]["coord"]["ask"], "질문은 조건의 주인에게만 간다")
-        ask = ctx.view(room, a)["cur"]["coord"]["ask"]
-        self.assertEqual(ask["keep"], "편도 이동 시간 1시간 30분 이내")
-        self.assertEqual(ask["accept"], "편도 이동 시간 2시간 이내", "막힌 후보의 실제 값(2시간)까지만 풀자고 제안한다")
-        ctx.act(room, a, "askAnswer", accept=True)
         ctx.until(lambda: ctx.phase(room) == "pick")
-        self.assertLessEqual(ctx.cur(room)["coord"]["round"], 3)
-        self.assertEqual(sorted(x["name"] for x in ctx.view(room, a)["cur"]["pick"]["cands"]), sorted(["가평", "강릉", "전주"]))
+        self.assertEqual([x["name"] for x in ctx.view(room, a)["cur"]["pick"]["cands"]], ["가평"])
 
-    def test_tie_goes_to_a_vote_and_a_tied_vote_means_talking(self):
+    def test_equal_participant_votes_follow_ai_recommendation_order(self):
         ctx = self.use()
         room, (a, b) = ctx.setup(TWO)
         ctx.act(room, a, "close")
@@ -169,57 +162,55 @@ class NormalModeTests(FlowCase, unittest.TestCase):
         ids = [x["id"] for x in ctx.view(room, a)["cur"]["pick"]["cands"]]
         ctx.act(room, a, "picks", ids=[ids[0]])
         ctx.act(room, b, "picks", ids=[ids[1]])
-        self.assertEqual(ctx.phase(room), "tie")
-        ctx.act(room, a, "tieVote", method="random")
-        ctx.act(room, b, "tieVote", method="talk")
-        self.assertEqual(ctx.cur(room)["tie"]["method"], "talk")
-        with self.assertRaisesRegex(Problem, "방을 만든 사람"):
-            ctx.act(room, b, "hostPick", candId=ids[1])
-        with self.assertRaisesRegex(Problem, "보이는 후보"):
-            ctx.act(room, a, "hostPick", candId=ids[3])
-        ctx.act(room, a, "hostPick", candId=ids[1])
-        self.assertEqual(room["results"]["dest"]["candId"], ids[1])
-        self.assertEqual(room["results"]["dest"]["how"], "talk")
+        self.assertEqual(room["results"]["dest"]["candId"], ids[0])
 
-    def test_no_passing_candidate_asks_to_relax_then_lets_the_host_decide(self):
-        ctx = self.use()
+    def test_conflicting_required_budgets_auto_fight_for_stay_and_food(self):
+        ctx = self.use(priced=True)
+        room, (a, b) = ctx.setup(TWO, trip={"checkIn": soon(), "nights": 1})
+        ctx.act(room, a, "close")
+        for part in (a, b):
+            ctx.answer(room, part, "dest", "")
+        ctx.until(lambda: ctx.phase(room) == "pick")
+        dest = ctx.cur(room)["pick"]["cands"][0]
+        for part in (a, b):
+            ctx.act(room, part, "picks", ids=[dest])
+        for part in (a, b):
+            ctx.act(room, part, "ack", stage="dest")
 
-        def stuck():
-            room, parts = ctx.setup(TWO)
-            ctx.act(room, parts[0], "close")
-            # 가: 산(꼭) + 차 필요 제외(꼭) + 비행기 제외(꼭) → 속초뿐 / 나: 역사(꼭) → 전주뿐. 겹치는 곳이 없다
-            ctx.answer(room, parts[0], "dest", "want:산, avoid:차 필요, avoid:비행기", {}, "must")
-            ctx.answer(room, parts[1], "dest", "want:역사", {}, "must")
-            ctx.until(lambda: ctx.phase(room) == "relax")
-            return room, parts
+        for stage, name, amount in (("stay", "1박 요금", 100000), ("food", "1인 식사 예산", 20000)):
+            with self.subTest(stage=stage):
+                ctx.answer(room, a, stage, f"lt:{name}:{amount}:원", {}, "must")
+                ctx.answer(room, b, stage, f"min:{name}:{amount}:원", {}, "must")
+                ctx.until(lambda: room["results"].get(stage))
+                self.assertTrue(room["stages"][stage]["autoFight"])
+                self.assertEqual(room["mode"], "normal", "자동 전환은 충돌한 단계에 적용된다")
+                result = ctx.view(room, a)["results"][stage]
+                self.assertEqual((result["mode"], result["how"]), ("fighter", "fight"))
+                ids = [item["cand"]["id"] for item in result["recommendations"]]
+                self.assertEqual(len(set(ids)), 3)
+                self.assertTrue(all(item["violated"] for item in result["recommendations"]))
+                self.assertEqual(room["picked"][stage]["id"], ids[0])
+                messages = room["stages"][stage]["fight"]["msgs"]
+                self.assertEqual({m["who"] for m in messages if m["kind"] == "agent"}, {a.id, b.id})
+                self.assertTrue(any(m["kind"] == "judge" for m in messages))
+                self.assertIn("미만", a["st"][stage]["conds"][0]["label"])
+                self.assertEqual(b["st"][stage]["conds"][0]["level"], "must")
+                for part in (a, b):
+                    ctx.act(room, part, "ack", stage=stage)
 
-        room, (a, b) = stuck()
-        self.assertEqual(len(ctx.view(room, a)["cur"]["relax"]["mine"]), 3)
-        ctx.act(room, a, "relax", changes=[])
-        ctx.act(room, b, "relax", changes=[])
-        self.assertEqual(ctx.phase(room), "nomatch")
-        near = ctx.view(room, a)["cur"]["nomatch"]["near"]
-        self.assertTrue(near and all(item["violated"] for item in near), "가까운 후보와 맞지 않는 조건을 함께 보여 준다")
-        ctx.act(room, a, "hostPick", candId=near[0]["cand"]["id"])
-        self.assertEqual(room["results"]["dest"]["how"], "nomatch")
+    def test_ai_can_escalate_a_conflict_even_with_eligible_candidates(self):
+        def judge_conflict(task, case, out):
+            if task == "judge" and case["mode"] == "normal":
+                out.update(action="fight", candidate_ids=[], rationale="참여자들의 선호 차이를 토론합니다.")
 
-        # 누군가 풀면 바뀐 조건으로 다시 본다
-        room, (a, b) = stuck()
-        mine = ctx.view(room, b)["cur"]["relax"]["mine"]
-        ctx.act(room, a, "relax", changes=[])
-        ctx.act(room, b, "relax", changes=[{"condId": mine[0]["id"], "action": "flex"}])
-
-        def settled():
-            for part in (a, b):
-                if ctx.phase(room) == "coord" and part.id in ctx.cur(room)["coord"]["asks"]:
-                    try:
-                        ctx.act(room, part, "askAnswer", accept=False)
-                    except Problem:
-                        pass
-            return ctx.phase(room) == "pick"
-
-        ctx.until(settled)
-        self.assertEqual([x["name"] for x in ctx.view(room, a)["cur"]["pick"]["cands"]], ["속초"])
+        ctx = self.use(edit=judge_conflict)
+        room, (a, b) = ctx.setup(TWO)
+        ctx.act(room, a, "close")
+        ctx.answer(room, a, "dest", "want:바다")
+        ctx.answer(room, b, "dest", "want:산")
+        ctx.until(lambda: room["results"].get("dest"))
+        self.assertTrue(room["stages"]["dest"]["autoFight"])
+        self.assertEqual(len(ctx.view(room, a)["results"]["dest"]["recommendations"]), 3)
 
 
 if __name__ == "__main__":

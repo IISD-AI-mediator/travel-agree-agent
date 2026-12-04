@@ -180,8 +180,10 @@ def parse_conds(text):
             out.append({"label": a, "type": "want", "limit": None})
         elif kind == "avoid" and a:
             out.append({"label": f"{a} 제외", "type": "avoid", "limit": None})
-        elif kind in ("max", "min") and a and (number(b) or 0) > 0:
-            out.append({"label": "", "type": "limit", "limit": {"name": a, "value": number(b), "unit": c, "dir": kind}})
+        elif kind in ("max", "min", "lt", "gt") and a and (number(b) or 0) > 0:
+            out.append({"label": "", "type": "limit", "limit": {
+                "name": a, "value": number(b), "unit": c,
+                "dir": {"lt": "max", "gt": "min"}.get(kind, kind), "strict": kind in ("lt", "gt")}})
     return out
 
 
@@ -230,7 +232,8 @@ class FakeModel:
         return {"conditions": [
             {"label": c["label"], "type": c["type"], "limit_name": (c["limit"] or {}).get("name", ""),
              "limit_value": (c["limit"] or {}).get("value"), "limit_unit": (c["limit"] or {}).get("unit", ""),
-             "limit_dir": (c["limit"] or {}).get("dir", "none"), "hint": "none", "from": origin}
+             "limit_dir": (c["limit"] or {}).get("dir", "none"), "limit_strict": (c["limit"] or {}).get("strict", False),
+             "hint": "none", "from": origin}
             for text, origin in parts for c in parse_conds(text)]}
 
     def proposeDestinations(self, p):
@@ -272,10 +275,8 @@ class FakeModel:
 
     def judge(self, p):
         actions = p["allowed_actions"]
-        action = ("relax" if "relax" in actions else "ask" if "ask" in actions else
-                  "recommend" if p["mode"] == "normal" else "tie" if "tie" in actions else "decide")
-        ids = (p["ranked_ids"][:p["max_recommendations"]] if action == "recommend" else
-               p["tie_ids"] if action == "tie" else p["ranked_ids"][:1] if action == "decide" else [])
+        action = "recommend" if "recommend" in actions else "fight"
+        ids = p["ranked_ids"][:p["max_recommendations"]] if action == "recommend" else []
         # 테스트 모델은 일관된 판정을 반환한다. 실제 실행은 모델의 Structured Output을 사용한다.
         candidates = [c for c in p["candidates"] if not ids or c["id"] in ids]
         evidence = [{"candidate": c["id"], "condition": c["checks"][0]["key"]}

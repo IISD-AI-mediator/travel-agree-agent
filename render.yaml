@@ -19,11 +19,11 @@ services:
       #     name: travel-agree-postgres
       #     property: connectionString
       - key: AI_PROVIDER
-        value: gemini
-      - key: GEMINI_API_KEY
+        value: claude
+      - key: ANTHROPIC_API_KEY
         sync: false
-      - key: GEMINI_MODEL
-        value: gemini-3.5-flash-lite
+      - key: CLAUDE_MODEL
+        value: claude-opus-5-5
       - key: SERPAPI_API_KEY
         sync: false
 # databases:

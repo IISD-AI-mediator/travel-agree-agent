@@ -1,15 +1,6 @@
-"""조율 규칙: 통과 · 탈락 · 일치도와 토론 장면을 계산한다. AI를 부르지 않는다.
-최종 판단은 graph.supervisor가 별도로 수행하며, 아래의 결론 제안은 판사 검토로 연결된다.
+"""검증표의 숫자 비교와 조건 일치도를 계산한다.
 
-입력은 두 가지뿐이다.
- · 검증표(matrix): 필수조건 검증이 실제 데이터에 근거해 채운 후보 × 조건의 충족 · 위반 · 미확인
- · 조건 표시: 참여자가 고른 "꼭 지켜요 / 양보 가능해요"
-
-원칙 (기획서 5.1)
- 1. 양보 여부는 조건 표시가 정한다.
- 2. 판정은 발언을 보지 않는다.
- 3. 결론도 조건으로 정한다. 꼭 지켜요 조건을 위반하지 않은 후보 중 조건 일치도가 가장 높은 한 곳.
-주장 강도는 "양보하기 전에 몇 번 버티는가"에만 쓰인다. 말투는 여기서 쓰이지 않는다.
+후보 추천과 공개 토론 중재는 graph.supervisor가 수행한다.
 """
 
 from .domain import limit_label, nice_ceil, nice_floor
@@ -40,7 +31,11 @@ def stat(matrix, cond, cand):
     # 숫자 한도는 후보의 값이 알려져 있으면 그 값과 지금 한도를 직접 비교한다 (한도를 풀어도 다시 검증할 필요가 없다)
     limit = cond.get("limit")
     if limit and cell["value"] is not None:
-        passed = cell["value"] >= limit["value"] if limit["dir"] == "min" else cell["value"] <= limit["value"]
+        value, boundary = cell["value"], limit["value"]
+        if value == boundary:
+            passed = not limit.get("strict")
+        else:
+            passed = value > boundary if limit["dir"] == "min" else value < boundary
         return "ok" if passed else "violate"
     return cell["status"]
 
@@ -57,6 +52,24 @@ def must_unknowns(matrix, cand, conds):
 
 def pass_set(matrix, pool, conds):
     return [cand for cand in pool if not must_violations(matrix, cand, conds)]
+
+
+def conflicting_limits(conds):
+    """같은 항목의 필수 상한과 하한에 공통으로 가능한 값이 있는지 확인한다."""
+    groups = {}
+    for cond in musts(conds):
+        limit = cond.get("limit")
+        if limit:
+            key = ("".join(limit["name"].split()).casefold(), limit["unit"].strip().casefold())
+            bounds = groups.setdefault(key, {"min": [], "max": []})
+            bounds[limit["dir"]].append((limit["value"], bool(limit.get("strict"))))
+    for bounds in groups.values():
+        if bounds["min"] and bounds["max"]:
+            low, low_strict = max(bounds["min"])
+            high, high_inclusive = min((value, not strict) for value, strict in bounds["max"])
+            if low > high or low == high and (low_strict or not high_inclusive):
+                return True
+    return False
 
 
 def score(matrix, cand, conds):

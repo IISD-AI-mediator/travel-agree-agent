@@ -111,9 +111,9 @@ class SupervisorFlowTests(FlowCase, unittest.TestCase):
             if task != "judge" or case["mode"] != "fighter" or not case["ranked_ids"]:
                 return
             first[:] = case["ranked_ids"][:1]
-            chosen[:] = case["ranked_ids"][-1:]
+            chosen[:] = list(reversed(case["ranked_ids"]))[:case["max_recommendations"]]
             c = next(c for c in case["candidates"] if c["id"] == chosen[0])
-            out.update(action="decide", candidate_ids=list(chosen), rationale="참여자 간 균형을 검토한 AI 판사의 결론입니다.",
+            out.update(action="recommend", candidate_ids=list(chosen), rationale="참여자 간 균형을 검토한 AI 판사의 결론입니다.",
                        evidence=[{"candidate": c["id"], "condition": c["checks"][0]["key"]}])
 
         ctx = self.use(edit=edit)

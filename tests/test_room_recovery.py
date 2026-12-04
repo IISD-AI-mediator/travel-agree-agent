@@ -5,6 +5,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from fixtures import Context, FlowCase
 from travel_app.domain import Problem
@@ -57,13 +58,15 @@ class RoomRecoveryTests(FlowCase, unittest.TestCase):
         # 맡은 실행이 응답 없이 사라져도, 임대가 만료되면 다른 실행이 같은 단계를 이어받는다
         brief = Store(self.database, lease_seconds=0.05)
         other, _ = ctx.open({"title": "여행 2"})
-        lost = brief.claim(other.id, "design_questions")
-        time.sleep(0.1)
-        self.assertEqual(brief.due(), [other.id])
-        taken = brief.claim(other.id, "design_questions")
-        self.assertTrue(taken and taken["lease"]["id"] != lost["lease"]["id"])
-        self.assertFalse(brief.complete(lost, lambda state: state.update(title="늦은 결과")), "만료된 임대의 결과는 버린다")
-        self.assertTrue(brief.complete(taken, lambda state: state["stages"]["dest"].update(questions=[{"key": "q1"}])))
+        with patch("travel_app.store.time.time", return_value=time.time()) as clock:
+            lost = brief.claim(other.id, "design_questions")
+            clock.return_value = lost["lease"]["until"] + 0.001
+            self.assertEqual(brief.due(), [other.id])
+            taken = brief.claim(other.id, "design_questions")
+            self.assertTrue(taken and taken["lease"]["id"] != lost["lease"]["id"])
+            self.assertFalse(brief.complete(lost, lambda state: state.update(title="늦은 결과")),
+                             "만료된 임대의 결과는 버린다")
+            self.assertTrue(brief.complete(taken, lambda state: state["stages"]["dest"].update(questions=[{"key": "q1"}])))
         saved = other.load()
         self.assertEqual((saved["title"], saved["revision"], saved["lease"], step_of(saved)), ("여행 2", 1, None, None))
 

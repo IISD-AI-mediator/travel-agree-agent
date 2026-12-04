@@ -17,14 +17,15 @@ class SetupTests(FlowCase, unittest.TestCase):
         with self.assertRaisesRegex(Problem, "AI 키가 없어요"):
             ctx.actions.create_room({"title": "여행"})
         ctx = self.use(places=Places(""))
-        with self.assertRaisesRegex(Problem, "GEMINI_API_KEY"):
+        with self.assertRaisesRegex(Problem, "ANTHROPIC_API_KEY"):
             ctx.actions.create_room({"title": "여행"})
 
     def test_provider_choice_follows_keys_and_ai_provider(self):
-        both = {"OPENAI_API_KEY": "k", "GEMINI_API_KEY": "k"}
-        self.assertEqual(build_model(both).provider, "openai")
-        self.assertEqual(build_model({**both, "AI_PROVIDER": "Gemini"}).provider, "gemini")
-        self.assertEqual(build_model({"GEMINI_API_KEY": "k", "AI_PROVIDER": "claude"}).provider, "gemini")
+        keys = {"ANTHROPIC_API_KEY": "k", "OPENAI_API_KEY": "k", "GEMINI_API_KEY": "k"}
+        self.assertEqual(build_model(keys).provider, "claude")
+        self.assertEqual(build_model(keys).model, "claude-opus-5-5")
+        self.assertEqual(build_model({**keys, "AI_PROVIDER": "Gemini"}).provider, "gemini")
+        self.assertFalse(build_model({"GEMINI_API_KEY": "k", "AI_PROVIDER": "claude"}).status()["ready"])
         self.assertIn("AI_PROVIDER=claude인데 ANTHROPIC_API_KEY가 비어 있어요",
                       build_model({"AI_PROVIDER": "claude"}).status()["text"])
 

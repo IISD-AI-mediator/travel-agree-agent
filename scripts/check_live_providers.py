@@ -1,7 +1,6 @@
 """실제 키로 연결을 점검한다.  실행: python scripts/check_live_providers.py
 
-다른 AI를 시험하려면 AI_PROVIDER=openai처럼 환경변수를 주고 실행한다.
-질문 설계·조건 검증·AI 판사 호출과 OpenStreetMap·Gemini 지도 검색·숙박 요금 조회(SerpApi)를 실제로 실행하므로 API 사용량이 발생한다.
+Claude의 질문 설계, 웹 장소 검색, 조건 검증 및 AI 판사와 OpenStreetMap, 숙박 요금 조회(SerpApi)를 실제로 호출한다.
 """
 
 import sys
@@ -84,10 +83,10 @@ def main():
                 return "\n  ".join(
                     f'{c["name"]} · ★{c["rating"] if c["rating"] is not None else "-"} · {price(c)}'
                     for c in found["cands"])
-            step("Gemini 지도 검색 — 음식점 찾기 (강릉 맛집)", restaurants)
+            step("Claude 웹 검색 — 음식점 찾기 (강릉 맛집)", restaurants)
     else:
         failed = True
-        print("✗ GEMINI_API_KEY가 없어 장소 점검을 건너뜁니다.\n")
+        print("✗ ANTHROPIC_API_KEY가 없어 장소 점검을 건너뜁니다.\n")
 
     if setup["ai"] and found["cands"]:
         def verify():

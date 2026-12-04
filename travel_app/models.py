@@ -167,19 +167,44 @@ class Claude(Model):
     def __init__(self, model, *, api_key=None, auth_token=None):
         super().__init__(api_key or auth_token, model)
         self.api_key, self.auth_token = api_key, auth_token
+        self.effort = "medium" if model == DEFAULT_MODELS["claude"] else "low"
         self.client = None
 
     def call(self, system, messages, schema, max_tokens, timeout):
+        body = {"model": self.model, "max_tokens": max_tokens, "system": system, "messages": messages,
+                "output_config": {"effort": self.effort,
+                                  "format": {"type": "json_schema", "schema": compile_schema(schema, "claude")}}}
+        response = self._reply(body, timeout)
+        return parse_json("".join(block.text for block in response.content if block.type == "text"), self.label)
+
+    def search_web(self, system, query, timeout):
+        body = {
+            "model": self.model, "max_tokens": 6000, "system": system,
+            "messages": [{"role": "user", "content": query}],
+            "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
+            "output_config": {"effort": self.effort},
+        }
+        deadline = time.monotonic() + timeout
+        blocks = []
+        for _ in range(3):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            response = self._reply(body, remaining)
+            blocks.extend(response.content)
+            if response.stop_reason != "pause_turn":
+                return blocks
+            body["messages"].append({"role": "assistant", "content": response.content})
+        raise ModelError("Claude 웹 검색이 응답 시간 안에 끝나지 않았어요.", "network")
+
+    def _reply(self, body, timeout):
         import anthropic
 
         if self.client is None:
             self.client = anthropic.Anthropic(api_key=self.api_key, auth_token=self.auth_token)
-        body = {"model": self.model, "max_tokens": max_tokens, "system": system, "messages": messages,
-                "output_config": {"effort": "low",
-                                  "format": {"type": "json_schema", "schema": compile_schema(schema, "claude")}}}
         client = self.client.with_options(timeout=timeout, max_retries=0)
         try:
-            if self.model in CLAUDE_FALLBACK:
+            if self.model in CLAUDE_FALLBACK and "tools" not in body:
                 response = client.beta.messages.create(**body, betas=["server-side-fallback-2026-07-01"],
                                                        fallbacks="default")
             else:
@@ -191,15 +216,17 @@ class Claude(Model):
         except anthropic.APIConnectionError:
             raise ModelError("Claude에 연결하지 못했어요.", "network") from None
         except anthropic.APIStatusError as error:
-            raise ModelError(f"Claude 오류 ({error.status_code}): {error.message}",
+            message = error.message.replace(self.key, "[숨김]") if self.key else error.message
+            raise ModelError(f"Claude 오류 ({error.status_code}): {message}",
                              "server" if error.status_code >= 500 else "api") from None
         except anthropic.APIError as error:
-            raise ModelError(f"Claude 호출 실패: {error.message}", "network") from None
+            message = error.message.replace(self.key, "[숨김]") if self.key else error.message
+            raise ModelError(f"Claude 호출 실패: {message}", "network") from None
         if response.stop_reason == "refusal":
             raise ModelError("Claude가 이 요청에는 답하지 않았어요.", "refusal")
         if response.stop_reason == "max_tokens":
             raise ModelError("Claude의 응답이 중간에 끊겼어요.", "bad_output")
-        return parse_json("".join(block.text for block in response.content if block.type == "text"), self.label)
+        return response
 
 
 class OpenAI(Model):
@@ -280,18 +307,21 @@ class Unavailable:
 
 
 def build_model(env):
-    """AI_PROVIDER로 고를 수 있다. 없으면 키가 있는 것 중 claude → openai → gemini 순으로 쓴다."""
+    """모든 에이전트가 공유하는 모델. 기본 제공사는 Claude다."""
     keys = {"claude": env.get("ANTHROPIC_API_KEY") or env.get("ANTHROPIC_AUTH_TOKEN") or "",
             "openai": env.get("OPENAI_API_KEY") or "", "gemini": env.get("GEMINI_API_KEY") or ""}
-    wanted = (env.get("AI_PROVIDER") or "").lower()
-    provider = wanted if keys.get(wanted) else next((name for name in keys if keys[name]), None)
+    configured = (env.get("AI_PROVIDER") or "").strip().lower()
+    provider = configured or "claude"
+    if provider not in keys:
+        return Unavailable(f"AI_PROVIDER={provider}는 지원하지 않아요. .env의 AI_PROVIDER 값을 확인해 주세요.")
+    if not keys[provider]:
+        key_name = KEY_NAMES[provider]
+        why = f"AI_PROVIDER={provider}인데 {key_name}가 비어 있어요" if configured else "AI 키가 없어요"
+        return Unavailable(f"{why}. .env에 {key_name}를 넣어 주세요.")
     if provider == "claude":
         return Claude(env.get("CLAUDE_MODEL") or DEFAULT_MODELS["claude"],
                       api_key=env.get("ANTHROPIC_API_KEY") or None, auth_token=env.get("ANTHROPIC_AUTH_TOKEN") or None)
     if provider == "openai":
         return OpenAI(keys["openai"], env.get("OPENAI_MODEL") or DEFAULT_MODELS["openai"],
                       reasoning_effort=env.get("OPENAI_REASONING_EFFORT") or "low")
-    if provider == "gemini":
-        return Gemini(keys["gemini"], env.get("GEMINI_MODEL") or DEFAULT_MODELS["gemini"])
-    why = f'AI_PROVIDER={wanted}인데 {KEY_NAMES.get(wanted, "해당 키")}가 비어 있어요' if wanted else "AI 키가 없어요"
-    return Unavailable(f"{why}. .env에 ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY 중 하나를 넣어 주세요.")
+    return Gemini(keys["gemini"], env.get("GEMINI_MODEL") or DEFAULT_MODELS["gemini"])

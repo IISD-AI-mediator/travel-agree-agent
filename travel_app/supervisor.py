@@ -1,43 +1,35 @@
-"""AI 판사에게 줄 사건과, 판결을 적용하기 전의 결정적 검증.
-
-LLM은 허용된 행동과 후보만 선택한다. 필수조건·사용자 동의·참조 무결성은 코드가 검사한다.
-"""
+"""AI 판사의 조율 입력과 판결 검증."""
 
 from . import decisions
 from .models import ModelError
-from .store import MAX_DISCUSSION_ROUNDS, MAX_ROUNDS, PICK_SIZE, WANT_PASS, conds_of, cur_key
+from .places import for_ai
+from .store import FIGHT_PICK_SIZE, MAX_DISCUSSION_ROUNDS, PICK_SIZE, conds_of, cur_key, stage_mode
 
 
 def case_for(room):
     sk = cur_key(room)
-    stage, mode = room["stages"][sk], room["mode"]
+    stage, mode = room["stages"][sk], stage_mode(room, sk)
     conds = conds_of(room, sk)
     pool = stage["pool"]
-    # 토론의 말투나 이전 규칙 엔진의 선호 탈락 기록으로 후보를 제한하지 않는다.
-    # 판사는 전체 후보의 필수조건 검증 결과와 실제 공개 대화를 함께 본다.
     passing = decisions.pass_set(stage["matrix"], pool, conds)
-    ranked = decisions.rank_by_score(stage["matrix"], passing, conds)
-    asks = []
-    if mode == "normal" and passing:
-        coord = stage["coord"]
-        if coord["round"] < MAX_ROUNDS and len(passing) < WANT_PASS:
-            asks = decisions.find_asks(stage["matrix"], pool, conds, coord["declined"])
-    allowed = (["recommend", *(["ask"] if asks else [])] if mode == "normal" else ["decide"])
-    tie_ids = []
-    if mode == "fighter" and passing:
-        top = max(decisions.score(stage["matrix"], cand, conds)["s"] for cand in passing)
-        tie_ids = [cand["id"] for cand in passing if decisions.score(stage["matrix"], cand, conds)["s"] == top]
-        if len(tie_ids) > 1:
-            allowed.append("tie")
-    if not passing:
-        allowed = ["relax"]
     rounds = (stage.get("fight") or {}).get("discussionRounds", 0)
-    if mode == "fighter" and passing and rounds < MAX_DISCUSSION_ROUNDS:
-        allowed.append("discuss")
+    if mode == "fighter":
+        eligible = pool
+        allowed = ["recommend", *(["discuss"] if rounds < MAX_DISCUSSION_ROUNDS else [])]
+        size = min(FIGHT_PICK_SIZE, len(pool))
+    else:
+        eligible = passing
+        allowed = ["recommend", "fight"] if passing and not decisions.conflicting_limits(conds) else ["fight"]
+        size = min(PICK_SIZE, len(eligible))
+    ranked = decisions.rank_by_score(stage["matrix"], passing, conds)
+    if mode == "fighter":
+        alternatives = [cand for cand in eligible if cand not in passing]
+        ranked.extend(decisions.rank_by_score(stage["matrix"], alternatives, conds))
     candidates = []
     for cand in stage["pool"]:
         candidates.append({
-            "id": cand["id"], "name": cand["name"], "eligible": cand in passing,
+            "id": cand["id"], "name": cand["name"], "eligible": cand in eligible,
+            "passes_must": cand in passing, "facts": for_ai(cand),
             "score": decisions.score(stage["matrix"], cand, conds),
             "checks": [{"key": c["vkey"], "owner": c["pid"], "label": c["label"], "level": c["level"],
                         "status": decisions.stat(stage["matrix"], c, cand),
@@ -46,10 +38,11 @@ def case_for(room):
                        for c in conds],
         })
     return {"stage": sk, "mode": mode, "allowed_actions": allowed, "candidates": candidates,
-            "ranked_ids": [c["id"] for c in ranked], "tie_ids": tie_ids, "max_recommendations": PICK_SIZE,
+            "ranked_ids": [c["id"] for c in ranked], "max_recommendations": size,
+            "conditions": [{"owner": c["pid"], "label": c["label"], "level": c["level"], "limit": c.get("limit")}
+                           for c in conds],
             "participants": [{"id": p["id"], "name": p["name"]} for p in room["parts"]],
             "discussion_round": rounds, "max_discussion_rounds": MAX_DISCUSSION_ROUNDS,
-            "asks": asks,
             "discussion": [{"speaker": m["who"], "text": m["text"]}
                            for m in (stage["fight"]["msgs"][-40:] if mode == "fighter" else [])]}
 
@@ -70,13 +63,15 @@ def validate_verdict(out, case):
     if not set(ids) <= eligible:
         reject()
     action = out["action"]
-    if action == "recommend" and not 1 <= len(ids) <= min(case["max_recommendations"], len(eligible)):
-        reject()
+    if action == "recommend":
+        count = min(case["max_recommendations"], len(eligible))
+        if not 1 <= len(ids) <= count or case.get("mode") == "fighter" and len(ids) != count:
+            reject()
     if action == "decide" and len(ids) != 1:
         reject()
     if action == "tie" and (len(ids) < 2 or not set(ids) <= set(case["tie_ids"])):
         reject()
-    if action in ("ask", "relax", "discuss") and ids:
+    if action in ("ask", "relax", "discuss", "fight") and ids:
         reject()
     turns = out.get("turns", [])
     if not isinstance(turns, list):

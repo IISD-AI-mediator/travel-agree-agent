@@ -23,8 +23,9 @@ from .models import ModelError
 from .notices import direction, notice
 from .places import PlacesError, distance_km
 from .supervisor import case_for, validate_verdict
-from .store import (DEST_COUNT, MAX_ROUNDS, PLACE_COUNT, REGION_KM, STAY_POOL, adults_of,
-                    announce_search, conds_of, cur_key, finish, say, start_relax, start_tie, step_of, wakeup)
+from .store import (DEST_COUNT, FIGHT_PICK_SIZE, MAX_ROUNDS, PLACE_COUNT, REGION_KM, STAY_POOL, adults_of,
+                    announce_search, begin_fight, conds_of, cur_key, finish, say, stage_mode,
+                    start_tie, step_of, wakeup)
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ class Workflow:
         # A restarted process may enter at any previously committed node.
         routes = {"design_questions": [], "plan_search": ["fetch_places"], "fetch_places": ["verify_conditions"],
                   "verify_conditions": ["compare", "plan_beat"], "compare": ["supervisor"], "recommend": [],
-                  "supervisor": ["recommend", "speak"],
+                  "supervisor": ["recommend", "plan_beat", "speak"],
                   "plan_beat": ["write_lines"], "write_lines": ["speak"],
                   "speak": ["speak", "plan_beat", "supervisor", "design_questions"]}
         graph = StateGraph(RunState)
@@ -152,8 +153,10 @@ class Workflow:
         found = (self.find_destinations(snapshot, plan["destinations"]) if sk == "dest"
                  else self.find_places(snapshot, sk, plan["queries"]))
         pool = found.pop("pool")
-        if len(pool) < 2:
-            raise Problem(f"{STAGE_LABEL[sk]} 후보를 충분히 찾지 못했어요. 다시 시도해 주세요.", code="no_cands")
+        if sk != "dest" and len(pool) < FIGHT_PICK_SIZE:
+            self.expand_place_pool(snapshot, sk, plan["queries"], pool, found)
+        if not pool:
+            raise Problem(f"{STAGE_LABEL[sk]} 후보를 찾지 못했어요. 다시 시도해 주세요.", code="no_cands")
         # 행정 구역의 경계는 방에 한 번만 둔다 (숙소가 여행지 안인지 가릴 때 쓴다. 화면이나 AI에게는 보내지 않는다)
         areas = {cand["id"]: cand.pop("area") for cand in pool if cand.get("area")}
 
@@ -166,10 +169,37 @@ class Workflow:
             announce_search(room, sk)
         return apply
 
+    def expand_place_pool(self, snapshot, sk, queries, pool, found):
+        """조건이 좁아서 후보가 부족하면 같은 여행지에서 범용 검색을 한 번 더 한다."""
+        dest = snapshot["picked"]["dest"]["name"]
+        query = f"{dest} {'숙박시설' if sk == 'stay' else '음식점'}"
+        if query.casefold() in {term.strip().casefold() for term in queries}:
+            return
+        try:
+            extra = self.find_places(snapshot, sk, [query])
+        except EXPECTED as error:
+            if not pool:
+                raise
+            log.warning("[%s] 추가 장소 검색을 마치지 못했어요: %s", sk, error)
+            return
+        names = {" ".join(cand["name"].split()).casefold() for cand in pool}
+        ids = {cand["id"] for cand in pool}
+        for cand in extra["pool"]:
+            name = " ".join(cand["name"].split()).casefold()
+            if cand["id"] in ids or name in names:
+                continue
+            pool.append(cand)
+            names.add(name)
+            ids.add(cand["id"])
+            if len(pool) == PLACE_COUNT:
+                break
+        if sk == "stay":
+            found["stayPriced"] = bool(found.get("stayPriced") or extra.get("stayPriced"))
+
     def find_destinations(self, snapshot, proposed):
         """AI가 제안한 여행지가 실제로 있는 곳인지 지도에서 확인하고 위치를 붙인다.
 
-        지명의 위치는 OpenStreetMap에 먼저 묻는다 (geo.py). 못 찾았을 때만 Gemini로 지도 검색을 한다.
+        지명의 위치는 OpenStreetMap에 먼저 묻는다 (geo.py). 못 찾았을 때는 Claude로 웹 검색을 한다.
         """
         errors, found = [], {}
 
@@ -230,7 +260,7 @@ class Workflow:
                     return {"stayPriced": True, "pool": stays[:PLACE_COUNT]}
             except HotelsError as error:
                 # Google 호텔을 못 쓰면(월 한도 등) 지도 검색으로 대신한다. 요금은 없으므로 요금 조건은 미확인이 된다
-                log.warning("[stay] Google 호텔을 쓰지 못해 Gemini로 숙소를 찾아요: %s", error)
+                log.warning("[stay] Google 호텔을 쓰지 못해 Claude 웹 검색으로 숙소를 찾아요: %s", error)
                 priced = False
             # 여행지 안의 숙소가 3곳이 안 되면 아래에서 지도 검색 결과와 합친다
 
@@ -282,11 +312,10 @@ class Workflow:
             stage = room["stages"][sk]
             stage["matrix"] = matrix
             stage["search"] = {"step": "done"}
-            if room["mode"] == "fighter":
-                stage["phase"] = "fight"
-                passing = decisions.pass_set(matrix, stage["pool"], conds_of(room, sk))
-                stage["fight"]["alive"] = [cand["id"] for cand in passing]
-                stage["fight"]["out"] = {cand["id"]: "must" for cand in stage["pool"] if cand not in passing}
+            conds = conds_of(room, sk)
+            passing = decisions.pass_set(matrix, stage["pool"], conds)
+            if stage_mode(room, sk) == "fighter" or not passing or decisions.conflicting_limits(conds):
+                begin_fight(room, sk)
             else:
                 stage["phase"] = "coord"
         return apply
@@ -320,39 +349,24 @@ class Workflow:
             stage["judge"] = {**checked, "at": time.time()}
             stage["judgePending"] = False
             action, ids = checked["action"], checked["candidate_ids"]
-            if room["mode"] == "normal":
-                coord = stage["coord"]
-                if action == "recommend":
-                    coord["status"], coord["open"] = "recommend", True
-                elif action == "ask":
-                    coord["asks"] = {ask["pid"]: ask for ask in current_case["asks"]}
-                    coord["status"], coord["open"] = "ask", False
-                else:
-                    coord["open"] = False
-                    start_relax(room, sk)
+            if action == "fight":
+                begin_fight(room, sk)
                 return
-            # 구버전의 규칙 기반 선호 탈락은 중재 판사의 선택을 제한하지 않는다.
-            stage["fight"]["alive"] = [c["id"] for c in current_case["candidates"] if c["eligible"]]
-            stage["fight"]["out"] = {c["id"]: "must" for c in current_case["candidates"] if not c["eligible"]}
+            if stage_mode(room, sk) == "normal":
+                stage["coord"]["status"], stage["coord"]["open"] = "recommend", True
+                return
+            fight = stage["fight"]
             if action == "discuss":
-                fight = stage["fight"]
                 fight["discussionRounds"] = fight.get("discussionRounds", 0) + 1
                 fight["nextTurns"] = checked["turns"]
                 pending = {"type": "discuss"}
                 heading = ""
-            elif action == "decide":
+            else:
                 score = decisions.score(stage["matrix"], room["cands"][ids[0]], conds_of(room, sk))
                 pending = {"type": "result", "id": ids[0], "score": score, "judged": True}
-                heading = f'최종 후보는 {room["cands"][ids[0]]["name"]}입니다. '
-            elif action == "tie":
-                score = decisions.score(stage["matrix"], room["cands"][ids[0]], conds_of(room, sk))
-                pending = {"type": "tie", "ids": ids, "score": score, "judged": True}
-                heading = "후보들의 우열을 가리기 어려워 참여자에게 결정을 맡깁니다. "
-            else:
-                pending = {"type": "empty", "judged": True}
-                heading = "필수조건을 위반하지 않는 후보가 없어 조건 조정 동의가 필요합니다. "
-            stage["fight"]["queue"] = [{"who": "coord", "kind": "judge", "text": heading + checked["rationale"],
-                                         "effect": {"pending": pending}}]
+                heading = f'후보 {len(ids)}곳 중 1순위는 {room["cands"][ids[0]]["name"]}입니다. '
+            fight["queue"] = [{"who": "coord", "kind": "judge", "text": heading + checked["rationale"],
+                               "effect": {"pending": pending}}]
             room["next_at"] = 0
         return apply
 
@@ -364,7 +378,7 @@ class Workflow:
             coord = stage["coord"]
             coord["open"] = False
             verdict = validate_verdict(stage.get("judge"), case_for(room))
-            stage["pick"] = {"cands": list(verdict["candidate_ids"])}
+            stage["pick"] = {"cands": list(verdict["candidate_ids"]), "aiOrder": True}
             stage["phase"] = "pick"
         return apply
 
@@ -454,7 +468,7 @@ class Workflow:
             elif pending.get("type") == "tie":
                 start_tie(room, sk, pending["ids"], pending["score"])
             elif pending.get("type") == "empty":
-                start_relax(room, sk)
+                begin_fight(room, sk)
             if stage["phase"] == "fight" and fight["queue"]:
                 room["next_at"] = time.time() + self.fight_delay
             elif stage["phase"] == "fight" and pending.get("type") != "discuss":

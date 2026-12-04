@@ -24,7 +24,7 @@ MAX_ROUNDS = 3     # 일반 모드 조율 횟수
 MAX_BEATS = 40     # 파이터 모드 안전장치
 MAX_DISCUSSION_ROUNDS = 6  # 판사가 추가 대화를 요청할 수 있는 횟수
 PICK_SIZE = 5      # 일반 모드에서 보여 주는 추천 후보 수
-WANT_PASS = 3      # 통과 후보가 이보다 적으면 개인에게 되묻는다
+FIGHT_PICK_SIZE = 3
 DEST_COUNT = 8     # 여행지 후보 수
 PLACE_COUNT = 10   # 숙소 · 음식점 후보 수
 STAY_POOL = 24     # 숙박 요금을 조회할 때 먼저 모으는 숙소 수 (요금이 확인된 곳을 앞세워 PLACE_COUNT곳으로 줄인다)
@@ -93,6 +93,10 @@ def cur_key(room):
     return STAGES[room["stageIdx"]]
 
 
+def stage_mode(room, sk):
+    return "fighter" if room["stages"][sk].get("autoFight") else room["mode"]
+
+
 def part_by_token(room, value):
     hashed = digest(value) if isinstance(value, str) and value else ""
     for part in room["parts"]:
@@ -149,6 +153,22 @@ def announce_search(room, sk):
         say(room, sk, {"who": "coord", "type": "searching", "stage": sk})
 
 
+def begin_fight(room, sk):
+    """조건 충돌 시 해당 단계에서만 대리인 토론을 시작한다."""
+    stage = room["stages"][sk]
+    if stage["fight"] is None:
+        stage["fight"] = {**decisions.new_fight(), "seq": 0, "prefix": [], "draft": None}
+    stage["phase"] = "fight"
+    stage["judge"], stage["judgePending"] = None, False
+    stage["fight"]["alive"] = [cand["id"] for cand in stage["pool"]]
+    stage["fight"]["out"] = {}
+    if room["mode"] != "fighter" and not stage.get("autoFight"):
+        stage["autoFight"] = True
+        say(room, sk, {"who": "coord",
+                       "text": "조건이 부딪혀 이 단계는 파이터 모드로 전환해요. 대리인들이 타협안을 논의합니다."})
+    room["next_at"] = 0
+
+
 def maybe_start(room):
     """모드 결정 뒤, 전원이 조건을 보냈으면 후보 탐색으로 넘어간다. 같은 트랜잭션에서 첫 실행 단계가 정해진다"""
     sk = cur_key(room)
@@ -189,16 +209,6 @@ def start_tie(room, sk, ids, score):
     stage["tie"] = {"cands": ids, "votes": {}, "method": None, "score": score}
 
 
-def start_relax(room, sk):
-    """통과하는 후보가 없을 때 (4.4)"""
-    stage = room["stages"][sk]
-    stage["phase"] = "relax"
-    stage["relax"] = {"round": ((stage["relax"] or {}).get("round") or 0) + 1, "answers": {}}
-    for part in room["parts"]:
-        if not musts_of(part["st"][sk]):
-            stage["relax"]["answers"][part["id"]] = {"changed": False}  # 풀 조건이 없는 사람에게는 묻지 않는다
-
-
 def refight(room, sk, head):
     """조건이나 설정이 바뀌었을 때: 계획해 둔 발언을 버리고 후보를 다시 확인한다. head는 다음 장면 맨 앞에 넣을 수"""
     # 입력 뒤에도 노드 이름이 같을 수 있다. 이미 계산 중이던 장면/판결은 버리도록 버전을 올린다.
@@ -208,7 +218,10 @@ def refight(room, sk, head):
     fight = stage["fight"]
     fight["epoch"] += 1
     fight["queue"], fight["draft"] = [], None
-    revived = decisions.recompute_alive(stage["matrix"], fight, stage["pool"], conds_of(room, sk))
+    alive = set(fight["alive"])
+    fight["alive"] = [cand["id"] for cand in stage["pool"]]
+    fight["out"] = {}
+    revived = [ident for ident in fight["alive"] if ident not in alive]
     if fight["phase"] != "open":
         fight["phase"] = "must"
     fight["rechecked"] = True

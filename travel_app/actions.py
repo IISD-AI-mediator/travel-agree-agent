@@ -15,8 +15,8 @@ from .hotels import HotelsError
 from .models import ModelError
 from .places import PlacesError
 from .prompts import stage_context
-from .store import (announce_search, clamp, clean_style, conds_of, cur_key, finish, loosen, maybe_start, musts_of,
-                    part_of, refight, start_relax, start_tie)
+from .store import (announce_search, begin_fight, clamp, clean_style, conds_of, cur_key, finish, loosen, maybe_start,
+                    musts_of, part_of, refight, stage_mode, start_tie)
 
 
 def outside(error):
@@ -339,6 +339,13 @@ class Actions:
         rows = [{"id": ident, "picks": sum(1 for p in room["parts"] if ident in p["st"][sk]["picks"]),
                  **decisions.score(current["matrix"], room["cands"][ident], conds)}
                 for ident in current["pick"]["cands"]]
+        if current["pick"].get("aiOrder"):
+            # 선택 수가 같으면 판사가 정한 순서를 쓴다.
+            ranking = sorted(rows, key=lambda row: -row["picks"])
+            current["ranking"] = ranking
+            winner = ranking[0]
+            finish(room, sk, winner["id"], "rank", {"s": winner["s"], "t": winner["t"]})
+            return
         ranking = sorted(rows, key=lambda row: (-row["picks"], -row["s"]))  # 선택 수가 먼저, 같으면 조건 일치도
         current["ranking"] = ranking
         top = [row for row in ranking if row["picks"] == ranking[0]["picks"] and row["s"] == ranking[0]["s"]]
@@ -411,22 +418,13 @@ class Actions:
         if len(current["relax"]["answers"]) < len(room["parts"]):
             return
 
-        conds = conds_of(room, sk)
-        if decisions.pass_set(current["matrix"], current["pool"], conds):
-            if room["mode"] == "fighter":
-                current["phase"] = "fight"
-                refight(room, sk, [])
-            else:
-                current["phase"] = "coord"
-                current["coord"]["status"], current["coord"]["open"] = "compare", False
-                room["next_at"] = 0
-        elif any(answer["changed"] for answer in current["relax"]["answers"].values()):
-            start_relax(room, sk)        # 풀었는데도 없으면 다시 묻는다
+        passing = decisions.pass_set(current["matrix"], current["pool"], conds_of(room, sk))
+        if stage_mode(room, sk) == "fighter" or not passing:
+            begin_fight(room, sk)
         else:
-            current["phase"] = "nomatch"  # 아무도 풀지 않으면 더 묻지 않는다
-            current["nomatch"] = {"near": [
-                {"id": near["cand"]["id"], "violated": [cond["label"] for cond in near["violated"]]}
-                for near in decisions.nearest(current["matrix"], current["pool"], conds)]}
+            current["phase"] = "coord"
+            current["coord"]["status"], current["coord"]["open"] = "compare", False
+            room["next_at"] = 0
 
     # ---------- 05 파이터 모드: 개입 ----------
 
@@ -439,7 +437,7 @@ class Actions:
             sk = cur_key(room)
             part = part_of(room, pid)
             mine = part["st"][sk]
-            if room["mode"] != "fighter" or room["stages"][sk]["phase"] != "fight":
+            if stage_mode(room, sk) != "fighter" or room["stages"][sk]["phase"] != "fight":
                 raise Problem("지금은 개입할 수 없어요.", code="phase")
             if mine["intervened"]:
                 raise Problem("이번 단계의 개입을 이미 썼어요.", code="used")

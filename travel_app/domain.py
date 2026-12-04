@@ -93,10 +93,17 @@ def fmt_value(value, unit):
     return f"{grouped(value)}{unit or ''}"
 
 
+def limit_tail(limit):
+    if limit["dir"] == "min":
+        return "초과" if limit.get("strict") else "이상"
+    if limit.get("strict"):
+        return "미만"
+    return "이내" if limit["unit"] in ("시간", "분", "km") else "이하"
+
+
 def limit_label(limit):
     """숫자 조건의 이름. 예: {name:'1박 요금', value:100000, unit:'원', dir:'max'} → '1박 요금 10만 원 이하'"""
-    tail = "이상" if limit["dir"] == "min" else "이내" if limit["unit"] in ("시간", "분", "km") else "이하"
-    return f'{limit["name"]} {fmt_value(limit["value"], limit["unit"])} {tail}'
+    return f'{limit["name"]} {fmt_value(limit["value"], limit["unit"])} {limit_tail(limit)}'
 
 
 def _step(value):

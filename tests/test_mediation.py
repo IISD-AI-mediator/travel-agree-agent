@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures import FakeModel, FlowCase
+from travel_app.agents import Agents
 from travel_app.models import ModelError
 from travel_app.supervisor import case_for, validate_verdict
 
@@ -55,6 +56,21 @@ class MediationValidationTests(unittest.TestCase):
         self.assertTrue(case["candidates"][0]["eligible"], "이전 alive 기록이 판사에게 후보를 숨기지 않는다")
         self.assertNotIn("PRIVATE_", json.dumps(case))
 
+    def test_a_failed_verification_chunk_leaves_only_that_chunk_unknown(self):
+        class PartialVerifier(FakeModel):
+            def generate(self, task, **kwargs):
+                if kwargs["payload"]["cands"][0]["id"] == "c0":
+                    raise ModelError("검증 응답 누락", "bad_output")
+                return {"rows": [{"cand": 0, "checks": [
+                    {"cond": 0, "status": "ok", "value": None, "basis": "시설 안내에서 확인"}
+                ]}]}
+
+        cands = [{"id": f"c{i}", "name": f"숙소 {i}"} for i in range(5)]
+        result = Agents(PartialVerifier()).verify(stage="stay", origin="서울", dest="강릉", cands=cands,
+                                                  conds=[{"key": "pool", "label": "수영장", "type": "want"}])
+        self.assertEqual([result[f"c{i}"]["pool"]["status"] for i in range(5)],
+                         ["unknown", "unknown", "unknown", "unknown", "ok"])
+
 
 class MediationFlowTests(FlowCase, unittest.TestCase):
     def fighter(self, ctx):
@@ -93,9 +109,9 @@ class MediationFlowTests(FlowCase, unittest.TestCase):
             if len(judgments) == 1:
                 self.discussion(out, data, "첫 번째 대리인의 예산 우려에 구체적으로 답해주세요.")
             else:
-                chosen[:] = data["ranked_ids"][-1:]
+                chosen[:] = list(reversed(data["ranked_ids"]))[:data["max_recommendations"]]
                 cand = next(c for c in data["candidates"] if c["id"] == chosen[0])
-                out.update(action="decide", candidate_ids=list(chosen), turns=[],
+                out.update(action="recommend", candidate_ids=list(chosen), turns=[],
                            rationale="추가 답변을 읽고 타협 가능한 이 후보로 조율합니다.",
                            evidence=[{"candidate": cand["id"], "condition": cand["checks"][0]["key"]}])
 

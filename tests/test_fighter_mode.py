@@ -147,19 +147,17 @@ class FighterModeTests(FlowCase, unittest.TestCase):
         self.assertTrue(any(m["who"] == "coord" and "말투 “사극 말투”" in m["text"] for m in msgs), "바뀐 설정은 조율 Agent가 알린다")
         self.assertTrue(any(m["who"] == a.id and "직접:사극 말투" in m["text"] for m in msgs), "바뀐 뒤의 발언은 새 말투로 쓴다")
 
-    def test_no_passing_candidate_asks_to_relax_then_the_fight_continues(self):
+    def test_no_passing_candidate_still_produces_three_ai_recommendations(self):
         ctx = self.use()
         room, (a, b) = fighter_room(ctx, [{"intensity": 5, "tone": 5}, {"intensity": 5, "tone": 5}])
         ctx.answer(room, a, "dest", "want:산, avoid:차 필요, avoid:비행기", {}, "must")
         ctx.answer(room, b, "dest", "want:역사", {}, "must")
-        ctx.until(lambda: ctx.phase(room) == "relax")
-        mine = ctx.view(room, b)["cur"]["relax"]["mine"]
-        ctx.act(room, a, "relax", changes=[])
-        ctx.act(room, b, "relax", changes=[{"condId": mine[0]["id"], "action": "flex"}])
-        self.assertFalse(b["st"]["dest"]["intervened"], "이때 조건을 푸는 것은 개입 횟수에 넣지 않는다")
         ctx.until(lambda: room["results"].get("dest"))
-        self.assertEqual(room["picked"]["dest"]["name"], "속초")
-        self.assertEqual(room["results"]["dest"]["how"], "fight")
+        result = ctx.view(room, a)["results"]["dest"]
+        self.assertEqual(result["how"], "fight")
+        self.assertEqual(len(result["recommendations"]), 3)
+        self.assertTrue(all(c["violated"] for c in result["recommendations"]))
+        self.assertEqual(b["st"]["dest"]["conds"][0]["level"], "must")
 
 
 if __name__ == "__main__":

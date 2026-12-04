@@ -16,8 +16,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from . import prompts
-from .domain import STAGE_LABEL, is_number, number, tidy
-from .models import BOOL, INT, INT_OR_NULL, NUM_OR_NULL, STR, STR_OR_NULL, arr, obj, one_of
+from .domain import STAGE_LABEL, is_number, limit_tail, number, tidy
+from .models import BOOL, INT, INT_OR_NULL, NUM_OR_NULL, STR, STR_OR_NULL, ModelError, arr, obj, one_of
 from .places import for_ai
 from .prompts import dumps
 
@@ -29,6 +29,7 @@ CHAT_SCHEMA = obj({"reply": STR, "done": BOOL})
 CONDITIONS_SCHEMA = obj({"conditions": arr(obj({
     "label": STR, "type": one_of("limit", "want", "avoid"),
     "limit_name": STR, "limit_value": NUM_OR_NULL, "limit_unit": STR, "limit_dir": one_of("max", "min", "none"),
+    "limit_strict": BOOL,
     "hint": one_of("must", "flex", "none"), "from": INT}))})
 DESTINATIONS_SCHEMA = obj({"destinations": arr(obj({"name": STR, "query": STR}))})
 QUERIES_SCHEMA = obj({"queries": arr(STR)})
@@ -38,12 +39,6 @@ LINES_SCHEMA = obj({"lines": arr(obj({"i": INT, "text": STR}))})
 OPS_SCHEMA = obj({"ops": arr(obj({
     "op": one_of("loosen", "to_flex", "to_must", "add", "intensity", "tone", "style", "other"),
     "cond": INT, "value": NUM_OR_NULL, "level": INT_OR_NULL, "text": STR_OR_NULL}))})
-
-
-JUDGE_SCHEMA = obj({"action": one_of("recommend", "ask", "relax", "discuss", "decide", "tie"),
-                    "candidate_ids": arr(STR), "rationale": STR,
-                    "turns": arr(obj({"participant": STR, "instruction": STR})),
-                    "evidence": arr(obj({"candidate": STR, "condition": STR}))})
 
 
 class VerifyState(TypedDict, total=False):
@@ -67,10 +62,16 @@ def build_verifier(model):
     """후보를 몇 곳씩 나눈 묶음마다 검증 노드를 하나씩 띄운다."""
 
     def verify_chunk(job):
-        out = model.generate(
-            "verify", system=job["system"], messages=[{"role": "user", "content": job["content"]}],
-            schema=VERIFY_SCHEMA, max_tokens=12000, timeout=120, payload=job["payload"],
-            check=lambda o: isinstance(o.get("rows"), list) and len(o["rows"]) > 0)
+        try:
+            out = model.generate(
+                "verify", system=job["system"], messages=[{"role": "user", "content": job["content"]}],
+                schema=VERIFY_SCHEMA, max_tokens=12000, timeout=120, payload=job["payload"],
+                check=lambda o: isinstance(o.get("rows"), list) and len(o["rows"]) > 0)
+        except ModelError as error:
+            if error.kind in ("auth", "no_key"):
+                raise
+            # 다른 묶음은 계속 검증한다. 이 묶음은 verify에서 미확인으로 채운다.
+            out = {"rows": []}
         return {"answers": [{"start": job["start"], "rows": out["rows"]}]}
 
     def fan_out(state):
@@ -95,9 +96,14 @@ class Agents:
             validate_verdict(out, case)
             return True
 
+        eligible = [cand["id"] for cand in case["candidates"] if cand["eligible"]]
+        schema = obj({"action": one_of(*case["allowed_actions"]),
+                      "candidate_ids": arr(one_of(*eligible) if eligible else STR), "rationale": STR,
+                      "turns": arr(obj({"participant": STR, "instruction": STR})),
+                      "evidence": arr(obj({"candidate": STR, "condition": STR}))})
         out = self.model.generate(
             "judge", system=prompts.judge_prompt(),
-            messages=[{"role": "user", "content": dumps(case)}], schema=JUDGE_SCHEMA,
+            messages=[{"role": "user", "content": dumps(case)}], schema=schema,
             max_tokens=6000, timeout=90, payload=case, check=valid)
         return validate_verdict(out, case)
 
@@ -174,6 +180,8 @@ class Agents:
                 "hint": None if c.get("hint") == "none" else c.get("hint"),
                 "from": origin if type(origin) is int else -1,
             }
+            if limited and c.get("limit_strict") is True:
+                cond["limit"]["strict"] = True
             if cond["limit"] or cond["label"]:
                 found.append(cond)
         return found
@@ -214,7 +222,7 @@ class Agents:
         system = prompts.verify_prompt(stage, origin, dest)
         cond_list = [{"번호": i, "조건": c["label"],
                       "종류": "피하고 싶은 것" if c["type"] == "avoid" else "숫자 한도" if c["type"] == "limit" else "원하는 것",
-                      **({"한도": f'{c["limit"]["value"]} {c["limit"]["unit"]} {"이하" if c["limit"]["dir"] == "max" else "이상"}'}
+                      **({"한도": f'{c["limit"]["value"]} {c["limit"]["unit"]} {limit_tail(c["limit"])}'}
                          if c.get("limit") else {})} for i, c in enumerate(conds)]
         jobs = []
         for start in range(0, len(cands), CHUNK):
@@ -230,7 +238,7 @@ class Agents:
                 index = tidy(row.get("cand")) if isinstance(row, dict) else None
                 if type(index) is not int or not 0 <= index < len(part):
                     continue
-                for check in row.get("checks") or []:
+                for check in _items(row, "checks"):
                     index_cond = tidy(check.get("cond")) if isinstance(check, dict) else None
                     if type(index_cond) is not int or not 0 <= index_cond < len(conds):
                         continue

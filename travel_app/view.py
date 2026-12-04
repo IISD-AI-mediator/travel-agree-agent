@@ -1,12 +1,12 @@
 """참여자 한 명에게 보여 줄 화면 상태를 만든다.
 
 일반 모드에서는 다른 사람의 조건·대화·사유를 절대 넣지 않는다. 파이터 모드에서는 싸움에 나온 조건이 모두에게 보인다.
-장소 정보는 장소 API에서 가져온 그대로이고, 리뷰 원문은 화면에 싣지 않는다 (검증 근거로만 쓴다).
+장소 카드에 검색 출처를 함께 표시한다. 리뷰 원문은 조건 검증에 사용한다.
 """
 
 from . import decisions
 from .domain import STAGES, STAGE_LABEL, fmt_day, grouped, half_up, limit_label, plain_number, trip_text
-from .store import step_of
+from .store import conds_of, stage_mode, step_of
 
 
 def _stars(cand):
@@ -96,8 +96,8 @@ def cand_view(room, sk, cand_id, check_conds=()):
     return {
         "id": cand["id"], "name": cand["name"], "sub": " · ".join(bit for bit in bits if bit),
         "blurb": cand.get("summary") or None, "facts": facts, "mapsUri": cand.get("mapsUri") or None,
-        "mapsTitle": cand.get("mapsTitle"),
-        "src": "Google 호텔" if cand.get("source") == "hotels" else "© OpenStreetMap" if cand.get("source") == "osm" else "Google Maps",
+        "mapsTitle": cand.get("mapsTitle"), "webSource": cand.get("webSource"),
+        "src": {"hotels": "Google 호텔", "osm": "© OpenStreetMap", "web": "웹 검색"}.get(cand.get("source"), "Google Maps"),
         "priceNote": ("요금 · Google 호텔, 조회 시점 최저가" if cand.get("stayPrice")
                       else f'원화 환산 · {fmt_day(home["date"])} 환율 (ExchangeRate-API)' if home else None),
         "checks": [{"label": cond["label"], "status": decisions.stat(stage["matrix"], cond, cand),
@@ -117,14 +117,28 @@ def result_view(room, sk, me):
     total = len(room["parts"])
     index = STAGES.index(sk)
     mine = _mine(me, sk) if me else []
-    # 확인하지 못한 꼭 지켜요 조건: 일반 모드에서는 내 것만, 파이터 모드에서는 모두의 것을 보여 준다
+    mode = stage_mode(room, sk)
+    visible = conds_of(room, sk) if me and mode == "fighter" else mine
     unknown = [item["label"] for item in result["unknown"]
-               if room["mode"] == "fighter" or (me and item["pid"] == me["id"])]
+               if me and (mode == "fighter" or item["pid"] == me["id"])]
+    verdict = result.get("judge") or {}
+    recommendations = []
+    if result["how"] == "fight" and verdict.get("action") == "recommend":
+        matrix = room["stages"][sk]["matrix"]
+        for ident in verdict["candidate_ids"]:
+            cand = room["cands"][ident]
+            recommendations.append({
+                "cand": cand_view(room, sk, ident, visible),
+                "violated": list(dict.fromkeys(c["label"] for c in decisions.must_violations(matrix, cand, visible))),
+                "unknown": list(dict.fromkeys(c["label"] for c in decisions.must_unknowns(matrix, cand, visible))),
+            })
     return {
-        "key": sk, "label": STAGE_LABEL[sk], "mode": room["mode"], "how": result["how"],
-        "rankOnly": room["mode"] == "normal" and sk == "food",  # 일반 모드 음식점은 순위만 보여 준다
+        "key": sk, "label": STAGE_LABEL[sk], "mode": mode, "how": result["how"],
+        "rankOnly": mode == "normal" and sk == "food",  # 일반 모드 음식점은 순위만 보여 준다
         "cand": cand_view(room, sk, result["candId"], mine),
         "score": result["score"], "unknown": list(dict.fromkeys(unknown)),
+        "recommendations": recommendations,
+        "aiOrder": (room["stages"][sk]["pick"] or {}).get("aiOrder", False),
         "judge": judge_view(room, sk, me, result.get("judge")),
         "ranking": [{"rank": i + 1, "cand": cand_view(room, sk, row["id"], mine), "picks": row["picks"], "total": total,
                      "level": decisions.score_label(row)} for i, row in enumerate(result["ranking"])]
@@ -150,7 +164,7 @@ def public_view(room):
 def judge_view(room, sk, me, verdict):
     if not verdict or not me:
         return None
-    if room["mode"] != "fighter":
+    if stage_mode(room, sk) != "fighter":
         # LLM의 자유서술에는 다른 참여자의 비공개 조건이 섞일 수 있어 일반 모드에는 보내지 않는다.
         return {"action": verdict["action"], "rationale": "AI 판사가 검증 결과를 검토해 추천 후보를 정리했어요.",
                 "evidence": []}
@@ -192,7 +206,8 @@ def build_view(room, pid, provider):
     sk = STAGES[room["stageIdx"]]
     stage = room["stages"][sk]
     ps = me["st"][sk]
-    fighter = room["mode"] == "fighter"
+    mode = stage_mode(room, sk)
+    fighter = mode == "fighter"
     all_conds = [cond for part in room["parts"] for cond in _mine(part, sk)]
     mine = _mine(me, sk)
     total = len(room["parts"])
@@ -200,6 +215,7 @@ def build_view(room, pid, provider):
 
     cur = {
         "key": sk, "label": STAGE_LABEL[sk], "phase": stage["phase"],
+        "autoFight": bool(stage.get("autoFight")),
         "dest": picked["dest"]["name"] if picked.get("dest") else None,
         "stay": picked["stay"]["name"] if picked.get("stay") else None,
         "preparing": not stage["questions"],      # 질문 설계 Agent가 질문지를 만드는 중
@@ -261,9 +277,10 @@ def build_view(room, pid, provider):
         "ai": provider, "stamp": room["stamp"],  # stamp: 방이 바뀔 때마다 커진다. 화면은 더 오래된 응답을 버린다
         "room": {
             "id": room["id"], "title": room["title"], "deadline": room["deadline"], "origin": room["origin"],
-            "trip": trip_text(room["trip"]), "closed": room["closed"], "mode": room["mode"], "stageIdx": room["stageIdx"],
+            "trip": trip_text(room["trip"]), "closed": room["closed"], "mode": mode, "stageIdx": room["stageIdx"],
             "parts": [{"id": part["id"], "name": part["name"], "isHost": part["isHost"], "me": part["id"] == pid,
-                       "submitted": part["st"][sk]["submitted"], "ready": not fighter or part["persona"]["set"]}
+                       "submitted": part["st"][sk]["submitted"],
+                       "ready": not fighter or stage.get("autoFight") or part["persona"]["set"]}
                       for part in room["parts"]],
         },
         "me": {"id": me["id"], "name": me["name"], "isHost": me["isHost"], "wantFighter": me["wantFighter"],

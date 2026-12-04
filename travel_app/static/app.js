@@ -91,7 +91,7 @@ function Steps({ view }) {
 
 const CHECK = { ok: ['충족', '✓'], violate: ['위반', '✕'], unknown: ['미확인', '?'] };
 
-/** 후보 정보(Google Maps 데이터)와, 내 조건을 AI가 그 데이터로 검증한 결과 */
+/** 후보 정보와 내 조건을 검증한 결과 */
 function Facts({ cand }) {
   return html`
     <div class="facts">
@@ -112,7 +112,11 @@ function Facts({ cand }) {
         <a class="link" href=${cand.mapsUri} target="_blank" rel="noopener">
           ${cand.mapsTitle ? html`<span translate="no" style="white-space: nowrap">Google Maps</span> · ${cand.mapsTitle}` : '지도에서 보기'}
         </a>`}
-      ${cand.mapsTitle ? (cand.priceNote && html`<span>${cand.priceNote}</span>`)
+      ${cand.webSource ? html`<span>
+        <a class="link" href=${cand.webSource.url} target="_blank" rel="noopener">검색 출처 · ${cand.webSource.title}</a>
+        ${cand.priceNote && html`<br />${cand.priceNote}`}
+      </span>`
+        : cand.mapsTitle ? (cand.priceNote && html`<span>${cand.priceNote}</span>`)
         : html`<span>장소 정보 · ${cand.src || 'Google Maps'}${cand.priceNote ? html`<br />${cand.priceNote}` : ''}</span>`}
     </div>`;
 }
@@ -521,14 +525,18 @@ function InputFlow({ view, act, frame }) {
 
 function ModeNotice({ view, act }) {
   const fighter = view.room.mode === 'fighter';
+  const title = view.cur.autoFight ? '조건이 충돌해 파이터 모드로 전환했어요'
+    : fighter ? '모두가 원해서 파이터 모드로 진행해요' : '일반 모드로 진행해요';
   return html`
     <${Sheet} mid>
       <div class="mini"><b>진행 방식</b><span class=${`tag${fighter ? '' : ' soft'}`}>${fighter ? '파이터 모드' : '일반 모드'}</span></div>
-      <h2 style="margin-top:10px">${fighter ? '모두가 원해서 파이터 모드로 진행해요' : '일반 모드로 진행해요'}</h2>
+      <h2 style="margin-top:10px">${title}</h2>
       <p class="sub">${fighter
         ? '대리인 Agent들이 서로 싸우는 과정을 실시간으로 볼 수 있어요. 싸우는 중에 나온 조건은 모든 참여자에게 보여요.'
         : 'Agent들이 뒤에서 조건을 맞춰 보고, 조율이 끝나면 추천 순위를 알려드려요. 개인 대화와 사유는 다른 참여자에게 보이지 않아요.'}</p>
-      <p class="note">여행지, 숙소, 음식점 세 단계에 모두 적용돼요.</p>
+      <p class="note">${view.cur.autoFight ? '자동 전환은 이 단계에 적용돼요.' : fighter
+        ? '여행지, 숙소, 음식점 세 단계에 모두 적용돼요.'
+        : '조건이 충돌하면 해당 단계에서 대리인들이 제출된 조건을 공개 토론해요.'}</p>
       <div class="actions"><button class="btn" onClick=${() => act('ackMode')}>확인</button></div>
     <//>`;
 }
@@ -744,8 +752,27 @@ function Result({ view, act, frame }) {
   const why = HOW[r.how]?.(r);
   // 꼭 지켜요 조건인데 데이터로 확인하지 못한 것: 통과로 치지 않고, 직접 확인하도록 알린다
   const unknown = !r.rankOnly && r.unknown.length > 0 && html`
-    <div class="notice">${r.unknown.map((u) => `‘${u}’`).join(', ')} 조건은 Google Maps 데이터로 확인하지 못했어요. 예약하기 전에 직접 확인해 주세요.</div>`;
+    <div class="notice">${r.unknown.map((u) => `‘${u}’`).join(', ')} 조건은 검색 자료에서 확인하지 못했어요. 예약하기 전에 직접 확인해 주세요.</div>`;
   const overlay = detail && html`<${DetailSheet} cand=${detail.cand} kicker=${detail.kicker} why=${detail.why} onClose=${() => setDetail(null)} />`;
+
+  if (r.recommendations?.length) {
+    return html`
+      <${Frame} ...${frame} overlay=${overlay} footer=${footer}>
+        <div class="kicker">${r.label} · 파이터 모드</div>
+        <h1>AI 판사 추천 ${r.recommendations.length}곳</h1>
+        ${why && html`<p class="sub">${why}</p>`}
+        ${r.next && html`<div class="banner"><b>${josa(r.cand.name, '으로/로')} ${josa(r.next, '을/를')} 정해요</b><span>판사의 1순위를 기준으로 다음 단계를 진행해요.</span></div>`}
+        ${r.recommendations.map((item, i) => html`
+          <div class="rank" key=${item.cand.id}>
+            <div class="hd"><span class="no">${i + 1}</span><b>${item.cand.name}</b></div>
+            <div class="ln"><span>${item.cand.sub}</span>
+              <button class="link" onClick=${() => setDetail({ cand: item.cand, kicker: `AI 판사 추천 ${i + 1}위` })}>상세 보기</button>
+            </div>
+            ${item.violated.length > 0 && html`<p class="note">맞추지 못한 필수조건 · ${item.violated.join(', ')}</p>`}
+            ${item.unknown.length > 0 && html`<p class="note">미확인 필수조건 · ${item.unknown.join(', ')}</p>`}
+          </div>`)}
+      <//>`;
+  }
 
   if (r.ranking) {
     return html`
@@ -764,7 +791,7 @@ function Result({ view, act, frame }) {
               </div>
             </div>`)}
         </div>
-        <p class="note">꼭 지켜요 조건을 위반하지 않은 후보예요.<br />일치도는 양보 가능한 조건을 기준으로 비교해요.</p>
+        <p class="note">${r.aiOrder ? '선택 수가 같으면 AI 판사의 추천 순서를 따릅니다.' : '일치도는 양보 가능한 조건을 기준으로 비교해요.'}</p>
       <//>`;
   }
   return html`
@@ -953,8 +980,10 @@ function PlanBlocks({ results }) {
     if (!r) return null;
     return html`
       <section class="plan">
-        <div class="k"><i>${i + 1}</i>${label}${r.rankOnly ? ' · 추천 순위' : ''}</div>
-        ${r.rankOnly
+        <div class="k"><i>${i + 1}</i>${label}${r.rankOnly || r.recommendations?.length ? ' · 추천 순위' : ''}</div>
+        ${r.recommendations?.length
+          ? html`<ol>${r.recommendations.map((x, index) => html`<li key=${x.cand.id}><span class="no">${index + 1}</span><span>${x.cand.name}</span></li>`)}</ol>`
+          : r.rankOnly
           ? html`<ol>${r.ranking.map((x) => html`<li><span class="no">${x.rank}</span><span>${x.cand.name}</span><small>${x.total}명 중 ${x.picks}명 선택</small></li>`)}</ol>`
           : html`<div class="nm">${r.cand.name}</div><div class="sb">${r.cand.sub}</div>`}
       </section>`;
@@ -967,7 +996,7 @@ function Summary({ view, frame, toast }) {
     <${Frame} ...${frame} steps=${null} footer=${html`<button class="btn" onClick=${() => copy(link, toast)}>공유 링크 복사</button>`}>
       <div class="kicker">여행 계획 요약</div>
       <h1>${view.room.title}</h1>
-      <p class="sub">${view.room.parts.length}명이 ${view.room.mode === 'fighter' ? '파이터 모드' : '일반 모드'}로 정했어요.</p>
+      <p class="sub">${view.room.parts.length}명의 여행 의견을 조율했어요.</p>
       <div style="margin-top:20px"><${PlanBlocks} results=${view.results} /></div>
       <span class="label">공유 링크</span>
       <div class="field" style="font-size:14px;overflow:hidden;white-space:nowrap">${link.replace(/^https?:\/\//, '')}</div>
@@ -1066,7 +1095,8 @@ function Room() {
   let screen;
   if (view.pending && view.lastFight && !ui[`seen:${view.pending}`]) {
     // 싸움이 막 끝났다: 마지막 발언까지 본 뒤 직접 결론 화면으로 넘어간다
-    screen = html`<${Fight} key=${view.pending} view=${view} act=${act} frame=${frame} f=${view.lastFight} phase="done" done=${true}
+    const fightFrame = { ...frame, right: html`<span class="tag">파이터 모드</span>` };
+    screen = html`<${Fight} key=${view.pending} view=${view} act=${act} frame=${fightFrame} f=${view.lastFight} phase="done" done=${true}
       onConclude=${() => setUi({ ...ui, [`seen:${view.pending}`]: true })} />`;
   } else if (view.pending) {
     screen = html`<${Result} key=${view.pending} view=${view} act=${act} frame=${frame} />`;
