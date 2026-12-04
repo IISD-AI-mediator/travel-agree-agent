@@ -2,8 +2,8 @@
 
   resume ─┬─ design_questions                                  질문 설계 Agent (LLM)
           ├─ plan_search → fetch_places → verify_conditions    후보 탐색 Agent (LLM) → 장소 API → 필수조건 검증 (LLM)
-          ├─ compare → recommend                               일반 모드 조율 (규칙)
-          └─ plan_beat → write_lines → speak ⟲                 파이터 모드 싸움 (규칙 → LLM → 규칙)
+          ├─ compare → supervisor → recommend                  일반 모드: AI 판사 → 추천
+          └─ plan_beat → write_lines → speak → supervisor       파이터 모드: 토론 → AI 판사
 
 사람의 입력을 기다리는 곳에서 그래프가 끝난다. 할 일은 방에 저장된 상태에서 정해지므로(store.step_of),
 입력이 오거나 프로세스가 다시 시작되면 실행기가 그 단계부터 이어 간다.
@@ -22,7 +22,8 @@ from .hotels import HotelsError
 from .models import ModelError
 from .notices import direction, notice
 from .places import PlacesError, distance_km
-from .store import (DEST_COUNT, MAX_BEATS, MAX_ROUNDS, PICK_SIZE, PLACE_COUNT, REGION_KM, STAY_POOL, WANT_PASS, adults_of,
+from .supervisor import case_for, validate_verdict
+from .store import (DEST_COUNT, MAX_ROUNDS, PLACE_COUNT, REGION_KM, STAY_POOL, adults_of,
                     announce_search, conds_of, cur_key, finish, say, start_relax, start_tie, step_of, wakeup)
 
 log = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ log = logging.getLogger(__name__)
 # 노드가 실패했을 때 화면에 알리는 자리. "다시 시도"를 누르면 저장된 단계부터 이어 간다
 ERROR_STEP = {"design_questions": "questions", "plan_search": "search", "fetch_places": "search",
               "verify_conditions": "search", "compare": "search", "recommend": "search", "plan_beat": "fight",
-              "write_lines": "fight", "speak": "fight"}
+              "write_lines": "fight", "speak": "fight", "supervisor": "judge"}
 EXPECTED = (Problem, ModelError, PlacesError, HotelsError, GeoError)
 
 
@@ -49,9 +50,10 @@ class Workflow:
     def build(self):
         # A restarted process may enter at any previously committed node.
         routes = {"design_questions": [], "plan_search": ["fetch_places"], "fetch_places": ["verify_conditions"],
-                  "verify_conditions": ["compare", "plan_beat"], "compare": ["recommend"], "recommend": [],
+                  "verify_conditions": ["compare", "plan_beat"], "compare": ["supervisor"], "recommend": [],
+                  "supervisor": ["recommend", "speak"],
                   "plan_beat": ["write_lines"], "write_lines": ["speak"],
-                  "speak": ["speak", "plan_beat", "design_questions"]}
+                  "speak": ["speak", "plan_beat", "supervisor", "design_questions"]}
         graph = StateGraph(RunState)
         graph.add_node("resume", self.resume)
         graph.add_edge(START, "resume")
@@ -282,7 +284,9 @@ class Workflow:
             stage["search"] = {"step": "done"}
             if room["mode"] == "fighter":
                 stage["phase"] = "fight"
-                stage["fight"]["alive"] = [cand["id"] for cand in stage["pool"]]
+                passing = decisions.pass_set(matrix, stage["pool"], conds_of(room, sk))
+                stage["fight"]["alive"] = [cand["id"] for cand in passing]
+                stage["fight"]["out"] = {cand["id"]: "must" for cand in stage["pool"] if cand not in passing}
             else:
                 stage["phase"] = "coord"
         return apply
@@ -297,7 +301,59 @@ class Workflow:
             coord = room["stages"][sk]["coord"]
             coord["round"] = min(coord["round"] + 1, MAX_ROUNDS)
             coord["status"], coord["open"] = "compare", True
+            room["stages"][sk]["judge"] = None
+            room["stages"][sk]["judgePending"] = True
             room["next_at"] = time.time() + self.coord_delay
+        return apply
+
+    def supervisor(self, snapshot):
+        """실제 LLM 판정. API 호출은 트랜잭션 밖에서, 적용은 기존 임대/수정 버전 검사 뒤에 한다."""
+        sk = cur_key(snapshot)
+        case = case_for(snapshot)
+        verdict = self.agents.judge(case)
+
+        def apply(room):
+            # 미래에 호출 경로가 늘어나더라도 현재 조건으로 다시 검증한다.
+            current_case = case_for(room)
+            checked = validate_verdict(verdict, current_case)
+            stage = room["stages"][sk]
+            stage["judge"] = {**checked, "at": time.time()}
+            stage["judgePending"] = False
+            action, ids = checked["action"], checked["candidate_ids"]
+            if room["mode"] == "normal":
+                coord = stage["coord"]
+                if action == "recommend":
+                    coord["status"], coord["open"] = "recommend", True
+                elif action == "ask":
+                    coord["asks"] = {ask["pid"]: ask for ask in current_case["asks"]}
+                    coord["status"], coord["open"] = "ask", False
+                else:
+                    coord["open"] = False
+                    start_relax(room, sk)
+                return
+            # 구버전의 규칙 기반 선호 탈락은 중재 판사의 선택을 제한하지 않는다.
+            stage["fight"]["alive"] = [c["id"] for c in current_case["candidates"] if c["eligible"]]
+            stage["fight"]["out"] = {c["id"]: "must" for c in current_case["candidates"] if not c["eligible"]}
+            if action == "discuss":
+                fight = stage["fight"]
+                fight["discussionRounds"] = fight.get("discussionRounds", 0) + 1
+                fight["nextTurns"] = checked["turns"]
+                pending = {"type": "discuss"}
+                heading = ""
+            elif action == "decide":
+                score = decisions.score(stage["matrix"], room["cands"][ids[0]], conds_of(room, sk))
+                pending = {"type": "result", "id": ids[0], "score": score, "judged": True}
+                heading = f'최종 후보는 {room["cands"][ids[0]]["name"]}입니다. '
+            elif action == "tie":
+                score = decisions.score(stage["matrix"], room["cands"][ids[0]], conds_of(room, sk))
+                pending = {"type": "tie", "ids": ids, "score": score, "judged": True}
+                heading = "후보들의 우열을 가리기 어려워 참여자에게 결정을 맡깁니다. "
+            else:
+                pending = {"type": "empty", "judged": True}
+                heading = "필수조건을 위반하지 않는 후보가 없어 조건 조정 동의가 필요합니다. "
+            stage["fight"]["queue"] = [{"who": "coord", "kind": "judge", "text": heading + checked["rationale"],
+                                         "effect": {"pending": pending}}]
+            room["next_at"] = 0
         return apply
 
     def recommend(self, snapshot):
@@ -307,53 +363,49 @@ class Workflow:
             stage = room["stages"][sk]
             coord = stage["coord"]
             coord["open"] = False
-            conds = conds_of(room, sk)
-            passing = decisions.pass_set(stage["matrix"], stage["pool"], conds)
-            asks = (decisions.find_asks(stage["matrix"], stage["pool"], conds, coord["declined"])
-                    if passing and coord["round"] < MAX_ROUNDS and len(passing) < WANT_PASS else [])
-            if not passing:      # 갈림길: 통과 후보 없음
-                start_relax(room, sk)
-            elif asks:           # 갈림길: 개인에게만 되묻기
-                coord["asks"] = {ask["pid"]: ask for ask in asks}
-                coord["status"] = "ask"
-            else:                # 갈림길: 추천 진행
-                ranked = decisions.rank_by_score(stage["matrix"], passing, conds)
-                stage["pick"] = {"cands": [cand["id"] for cand in ranked[:PICK_SIZE]]}
-                stage["phase"] = "pick"
+            verdict = validate_verdict(stage.get("judge"), case_for(room))
+            stage["pick"] = {"cands": list(verdict["candidate_ids"])}
+            stage["phase"] = "pick"
         return apply
 
     # ---------- 05 파이터 모드 ----------
 
-    @staticmethod
-    def fight_ctx(room, sk):
-        stage = room["stages"][sk]
-        return {"stage": sk, "m": stage["matrix"], "pool": stage["pool"], "f": stage["fight"], "maxBeats": MAX_BEATS,
-                "parts": [{"id": part["id"], "name": part["name"], "persona": part["persona"],
-                           "conds": [cond for cond in part["st"][sk]["conds"] if cond["level"]]}
-                          for part in room["parts"]]}
-
     def plan_beat(self, snapshot):
-        """한 장면의 수를 계획한다. 누가 무엇을 하는지만 정하고, 말은 다음 노드에서 대리인 Agent(AI)가 쓴다"""
+        """첫 입장 또는 판사가 요청한 다음 화자·질문을 대리인에게 전달한다."""
         sk = cur_key(snapshot)
         fight = snapshot["stages"][sk]["fight"]
-        moves = [*fight["prefix"], *decisions.plan_beat(self.fight_ctx(snapshot, sk))]
-        if not moves:
-            raise RuntimeError("싸움을 이어 갈 다음 장면을 정하지 못했어요.")
+        moves = list(fight["prefix"])
+        if fight["phase"] == "open":
+            moves.append({"who": "coord", "type": "start", "stage": sk,
+                          "names": [cand["name"] for cand in snapshot["stages"][sk]["pool"]]})
+        turns = fight.get("nextTurns") or [
+            {"participant": part["id"], "instruction":
+             "확인된 내 조건과 후보 검증표를 보고 원하는 후보와 이유를 말한다. "
+             "직전 대화가 있으면 바뀐 조건과 상대 의견에 답하고, 양보 가능한 선호의 타협 가능성을 설명한다."}
+            for part in snapshot["parts"]]
+        moves.extend({"who": turn["participant"], "type": "dialogue", "instruction": turn["instruction"]}
+                     for turn in turns)
         by_id = {part["id"]: part for part in snapshot["parts"]}
+        case = case_for(snapshot)
         lines = []
         for index, move in enumerate(moves):
-            if move["who"] == "coord":  # 조율 Agent의 안내는 사실 그대로
+            if move["who"] == "coord":
                 move["text"] = notice(move)
                 continue
-            persona = by_id[move["who"]]["persona"]
-            lines.append({"i": index, "speaker": by_id[move["who"]]["name"], "intensity": persona["intensity"],
-                          "tone": persona["tone"], "style": persona["style"], "direction": direction(move)})
+            part = by_id[move["who"]]
+            persona = part["persona"]
+            lines.append({"i": index, "speaker": part["name"], "intensity": persona["intensity"],
+                          "tone": persona["tone"], "style": persona["style"],
+                          "direction": move.get("instruction") or direction(move),
+                          "conditions": [{"label": c["label"], "level": c["level"]}
+                                         for c in part["st"][sk]["conds"] if c["level"]],
+                          "candidates": case["candidates"]})
         recent = [f'{"조율 Agent" if said["who"] == "coord" else by_id[said["who"]]["name"] + "의 대리인"}: {said["text"]}'
-                  for said in fight["msgs"][-6:]]
-        planned = {key: fight[key] for key in ("phase", "beats", "rechecked", "favorite")}
+                  for said in fight["msgs"][-40:]]
 
         def apply(room):
-            room["stages"][sk]["fight"].update(planned, draft={"moves": moves, "lines": lines, "recent": recent})
+            room["stages"][sk]["fight"].update(phase="debate", beats=fight["beats"] + 1, rechecked=False,
+                                             nextTurns=[], draft={"moves": moves, "lines": lines, "recent": recent})
         return apply
 
     def write_lines(self, snapshot):
@@ -361,10 +413,12 @@ class Workflow:
         sk = cur_key(snapshot)
         draft = snapshot["stages"][sk]["fight"]["draft"]
         moves = draft["moves"]
-        if draft["lines"]:
-            written = self.agents.write_lines(stage=sk, lines=draft["lines"], recent=draft["recent"])
-            for line in draft["lines"]:
-                moves[line["i"]]["text"] = written.get(line["i"])
+        recent = list(draft["recent"])
+        for line in draft["lines"]:
+            # 한 대리인의 실제 응답을 다음 대리인에게 전달한다.
+            written = self.agents.write_lines(stage=sk, lines=[line], recent=recent[-40:])
+            moves[line["i"]]["text"] = written.get(line["i"])
+            recent.append(f'{line["speaker"]}의 대리인: {written[line["i"]]}')
 
         def apply(room):
             room["stages"][sk]["fight"].update(draft=None, prefix=[], queue=moves)
@@ -379,6 +433,11 @@ class Workflow:
             stage = room["stages"][sk]
             fight = stage["fight"]
             move = fight["queue"].pop(0)
+            pending = (move.get("effect") or {}).get("pending") or {}
+            if pending.get("type") in ("result", "tie", "empty") and not pending.get("judged"):
+                # 배포 전 저장된 결론도 먼저 판사에게 보낸다. 이전 규칙의 승자를 화면에 먼저 발표하지 않는다.
+                move = {"who": "coord", "kind": "coord", "text": "대리인들의 의견을 AI 판사에게 전달할게요.",
+                        "effect": {"pending": {"type": "judge"}}}
             say(room, sk, move)
             effect = move.get("effect") or {}
             if effect.get("out"):
@@ -386,7 +445,11 @@ class Workflow:
                     fight["out"][ident] = effect["why"]
                 fight["alive"] = [ident for ident in fight["alive"] if ident not in effect["out"]]
             pending = effect.get("pending") or {}
-            if pending.get("type") == "result":
+            if pending.get("type") == "judge":
+                stage["judgePending"] = True
+            elif pending.get("type") == "discuss":
+                fight["phase"] = "debate"  # 판사의 중재 발언 다음에는 지정된 대리인이 답한다.
+            elif pending.get("type") == "result":
                 finish(room, sk, pending["id"], "fight", pending["score"])
             elif pending.get("type") == "tie":
                 start_tie(room, sk, pending["ids"], pending["score"])
@@ -394,4 +457,7 @@ class Workflow:
                 start_relax(room, sk)
             if stage["phase"] == "fight" and fight["queue"]:
                 room["next_at"] = time.time() + self.fight_delay
+            elif stage["phase"] == "fight" and pending.get("type") != "discuss":
+                # 모든 실제 발언이 게시된 뒤 판사가 읽는다. 중재 지시 직후에는 대리인이 먼저 응답한다.
+                stage["judgePending"] = True
         return apply

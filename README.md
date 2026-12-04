@@ -42,9 +42,12 @@ Python 3.13 기준입니다 (3.12 · 3.14에서도 테스트했습니다).
 | 질문 설계 Agent | 단계마다, 정해진 여행지에 맞춰 질문과 선택지를 만든다 |
 | 대리인 Agent | 참여자와 1:1로 대화하고, 대화를 조건 목록으로 정리한다. 파이터 모드에서는 주장 강도 · 말투에 맞춰 발언하고, 개입을 알아듣는다 |
 | 후보 탐색 Agent | 조건을 보고 여행지 후보와 지도 검색어를 정한다. 여행지는 OpenStreetMap에서, 숙소는 Google 호텔에서, 음식점은 Gemini의 Google Maps Grounding에서 찾는다 |
+| AI 판사(Supervisor) | 검증표와 실제 공개 대화를 읽고 중재한다. 파이터 모드에서는 다음 화자와 질문·타협안을 정하거나 최종 후보·동률·조건 완화를 선택한다. 일반 모드에서는 추천과 추가 질문을 맡는다 |
 | 필수조건 검증 | 후보 × 조건을 실제 데이터(Google 지도의 유형 · 평점 · 가격대 · 소개 · 편의 정보 · 거리, Google 호텔의 1박 요금 · 시설)에 근거해 **충족 · 위반 · 미확인**으로 판정하고 근거를 남긴다 |
 
-**AI가 정하지 않는 것**: 어떤 후보가 통과하고 탈락하는지, 누가 양보하는지, 결론이 무엇인지. 이것은 `travel_app/decisions.py`가 검증 결과와 "꼭 지켜요 / 양보 가능해요" 표시만 보고 정합니다. 그래서 주장 강도 · 말투는 말하는 방식만 바꾸고 결과를 바꾸지 못합니다.
+**AI 판사와 규칙의 역할**: `supervisor`는 실제 LLM 노드입니다. 파이터 모드는 전원의 첫 발언 → 판사 중재 → 지정된 대리인의 응답 → 판사 재검토로 이어집니다. 각 대리인은 직전 대리인의 실제 발언과 자신의 확인 조건·후보 검증표를 읽고 답합니다. 판사는 `discuss`로 다음 화자와 질문을 지정하거나 `decide`·`tie`·`relax`로 진행을 정합니다. 추가 대화는 단계별 최대 6회이며 이후에는 최종 판단을 요청합니다. 필수조건 위반과 허용 후보·화자·근거는 코드가 검증하지만, 점수순 승자나 양보 대사를 미리 정하지 않습니다. 조건 변경에는 사용자 동의가 필요합니다. 일반 모드의 최종 선택은 참여자 투표가 정합니다.
+
+판사는 주장 강도나 말투로 우대하지 않도록 지시받지만, LLM 판단이므로 동일 조건의 결론이 항상 같다고 보장하지 않습니다. 필수조건 위반 후보 선택은 코드에서 차단합니다. 판정 실패 시 오류와 재시도 버튼을 표시하며 규칙 판정으로 대체하지 않습니다. 일반 모드에는 다른 사람의 조건이 섞일 수 있는 판사 자유서술을 전달하지 않고, 파이터 모드의 참여자에게만 판결 이유와 검증표 근거를 보여 줍니다.
 
 ## 데이터의 한계
 
@@ -87,8 +90,8 @@ Python 3.13 기준입니다 (3.12 · 3.14에서도 테스트했습니다).
 ```
 resume ─┬─ design_questions                                  질문 설계 Agent (LLM)
         ├─ plan_search → fetch_places → verify_conditions    후보 탐색 Agent (LLM) → 장소 API → 필수조건 검증 (LLM)
-        ├─ compare → recommend                               일반 모드 조율 (규칙)
-        └─ plan_beat → write_lines → speak ⟲                 파이터 모드 싸움 (규칙 → LLM → 규칙)
+        ├─ compare → supervisor → recommend                  일반 모드: AI 판사 → 추천·사용자 응답
+        └─ plan_beat → write_lines → speak → supervisor       파이터 모드: 토론 → AI 판사 → 판결 게시
 ```
 
 ```
@@ -103,6 +106,7 @@ travel_app/
   graph.py      LangGraph 흐름: 노드마다 방을 맡고 → 계산하고 → 저장한다
   runner.py     실행기: 때가 된 방을 꺼내 그래프를 돌린다
   agents.py     AI Agent들의 입출력 형식. 필수조건 검증은 후보를 나눠 LangGraph Send로 동시에 묻는다
+  supervisor.py AI 판사 입력 구성과 후보·행동·근거 검증
   prompts.py    Agent 지시문
   models.py     Claude · OpenAI · Gemini 연결 (한 인터페이스), ModelError
   places.py     Gemini API와 Google Maps Grounding으로 장소 검색
@@ -124,7 +128,7 @@ docs/
   api/travel.md             HTTP API
   test/verification.md      검증 방법
   langraph/                 컴파일된 LangGraph를 그림으로 내보내기(export_graph.py)와 그 그림
-.github/workflows/verify-release.yml   푸시 · PR 때 Windows에서 테스트 실행
+.github/workflows/verify-release.yml   푸시 · PR 때 Linux · Windows에서 테스트 실행
 ```
 
 테스트는 `python -m unittest discover -s tests` 로 실행합니다.
@@ -140,3 +144,16 @@ docs/
 - 입장 열쇠와 비밀번호는 해시로만 저장합니다.
 - 참여자가 입력한 조건과 대화는 선택한 AI 제공사로 전송됩니다.
 - 기본 모델은 Claude `claude-opus-5-5`, OpenAI `gpt-6.2-sol`, Gemini `gemini-4-hydrogen`이고 `.env`에서 바꿀 수 있습니다.
+
+
+## Render에 올리기
+
+1. 이 수정본의 변경을 GitHub 저장소에 반영한 뒤 Render에서 해당 브랜치를 선택합니다. Web Service의 설정은 저장소의 `render.yaml`에 있습니다.
+2. Build Command는 `pip install -r requirements.txt`, Start Command는 `waitress-serve --listen=0.0.0.0:$PORT --threads=8 travel_app.wsgi:app`, Health Check Path는 `/healthz`입니다. Python 버전은 `3.13.9`입니다.
+3. Render 환경변수에 장소 검색용 `GEMINI_API_KEY`를 입력합니다. 숙박 요금을 조회하려면 `SERPAPI_API_KEY`도 입력합니다. Blueprint는 에이전트와 판사에 Gemini를 기본으로 사용합니다. 다른 AI를 쓰려면 `AI_PROVIDER`와 해당 제공사의 키·모델명을 지정합니다. 에이전트와 판사는 같은 모델 설정과 키를 사용합니다.
+4. 방과 판결을 재배포 후에도 남기려면 PostgreSQL을 연결하고 `DATABASE_URL`을 설정합니다. 설정이 없으면 SQLite를 쓰며 Render 무료 인스턴스의 임시 디스크에서는 재시작·재배포 후 데이터가 사라질 수 있습니다.
+5. 배포 후 `/healthz`가 `version: 0.3.0`을 반환하는지 확인하고, 두 명으로 일반 모드와 파이터 모드를 각각 진행합니다. 파이터 모드에서는 `AI 판사`의 중재 질문, 대리인의 응답, 결과 화면의 근거를 확인합니다.
+
+실제 AI·장소 연결 점검은 `python scripts/check_live_providers.py`로 실행합니다. 실제 API 사용량이 발생하며, 판사 호출도 포함됩니다. 모의 모델 회귀 시험은 `python -m unittest discover -s tests -v`입니다.
+
+Render 공식 문서: https://render.com/docs/web-services · https://render.com/docs/health-checks · https://render.com/docs/databases

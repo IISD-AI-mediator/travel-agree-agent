@@ -32,7 +32,7 @@ class AgentFlowTests(FlowCase, unittest.TestCase):
             ctx.act(room, part, "persona", intensity=5, tone=5)
         ctx.until(lambda: room["results"].get("dest") or ctx.phase(room) == "tie")
 
-        for task in ("chatReply", "extractConditions", "proposeDestinations", "verify", "writeLines"):
+        for task in ("chatReply", "extractConditions", "proposeDestinations", "verify", "writeLines", "judge"):
             self.assertIn(task, calls)
         # 후보는 지도에서 확인한 실제 장소여야 한다. 여행지의 위치는 OpenStreetMap에 묻고, Google Places는 쓰지 않는다 (하루 한도를 아낀다)
         self.assertTrue(any(call["q"] == "서울" for call in geo_calls), "출발지 위치를 찾는다")
@@ -43,7 +43,8 @@ class AgentFlowTests(FlowCase, unittest.TestCase):
         self.assertTrue(pool[0]["distanceKm"] > 0 and pool[0]["mapsUri"])
         # 대리인의 발언은 AI가 쓴 글이다 (가짜 AI는 지시를 그대로 되돌려 준다)
         spoken = [m for m in room["stages"]["dest"]["fight"]["msgs"] if m["kind"] == "agent"]
-        self.assertTrue(len(spoken) >= 3 and all("강도5 말투5" in m["text"] for m in spoken))
+        self.assertEqual({m["who"] for m in spoken}, {a.id, b.id}, "판결 전에 참여자 전원의 입장을 듣는다")
+        self.assertTrue(all("강도5 말투5" in m["text"] for m in spoken))
 
     def test_failed_ai_call_stops_and_retry_continues(self):
         broken = ["designQuestions"]

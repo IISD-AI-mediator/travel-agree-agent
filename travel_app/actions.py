@@ -524,7 +524,7 @@ class Actions:
             mine["priv"].append({"after": current["fight"]["seq"], "mine": text, "ok": True,
                                  "reply": f'반영했어요: {", ".join(applied)}.{note}'})
             refight(room, sk, head)
-            if current["error"] and current["error"]["step"] == "fight":
+            if current["error"] and current["error"]["step"] in ("fight", "judge"):
                 current["error"] = None  # 바뀐 조건으로 싸움을 다시 이어 간다
         self.store.update(room_id, apply)
 

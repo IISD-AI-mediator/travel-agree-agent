@@ -270,6 +270,19 @@ class FakeModel:
             f'({line["speaker"]} 강도{line["intensity"]} 말투{line["tone"]}'
             f'{" 직접:" + line["style"] if line.get("style") else ""}) {line["direction"]}')} for line in p["lines"]]}
 
+    def judge(self, p):
+        actions = p["allowed_actions"]
+        action = ("relax" if "relax" in actions else "ask" if "ask" in actions else
+                  "recommend" if p["mode"] == "normal" else "tie" if "tie" in actions else "decide")
+        ids = (p["ranked_ids"][:p["max_recommendations"]] if action == "recommend" else
+               p["tie_ids"] if action == "tie" else p["ranked_ids"][:1] if action == "decide" else [])
+        # 테스트 모델은 일관된 판정을 반환한다. 실제 실행은 모델의 Structured Output을 사용한다.
+        candidates = [c for c in p["candidates"] if not ids or c["id"] in ids]
+        evidence = [{"candidate": c["id"], "condition": c["checks"][0]["key"]}
+                    for c in candidates if c["checks"]][:4]
+        return {"action": action, "candidate_ids": ids, "turns": [],
+                "rationale": "검증표의 필수조건과 선호 일치도를 검토한 판정입니다.", "evidence": evidence}
+
     def parseIntervention(self, p):
         ops = []
         for token in (part.strip() for part in str(p["text"]).split(";")):
