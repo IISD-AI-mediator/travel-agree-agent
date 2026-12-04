@@ -1,35 +1,17 @@
-"""Google Places API (New) — 실제 장소 데이터.
-
-숙소와 음식점을 Text Search로 가져온다. 여행지의 위치는 OpenStreetMap에 묻고(geo.py), 거기서 못 찾았을 때만 여기서 찾는다.
-문서: https://developers.google.com/maps/documentation/places/web-service/text-search
-"""
+"""Gemini API의 Google Maps Grounding으로 장소 후보를 조회한다."""
 
 import json
-import logging
 import math
 import re
 import threading
 import time
-from http.client import HTTPException
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from hashlib import sha256
 
-from .domain import grouped, half_up, number, plain_number
+from .domain import grouped, half_up, is_number, number, plain_number
+from .models import Gemini, ModelError, parse_json
 
-log = logging.getLogger(__name__)
-
-URL_SEARCH = "https://places.googleapis.com/v1/places:searchText"
-TTL = 60 * 60  # 같은 검색을 되풀이하지 않는다 (서버 메모리, 1시간)
-
-# 필드 마스크. 요청한 필드에 따라 과금 등급이 달라진다 (기본 정보 < 평점·가격 < 리뷰·편의 정보)
-BASIC = ["id", "displayName", "formattedAddress", "location", "types", "primaryType", "primaryTypeDisplayName",
-         "googleMapsUri", "businessStatus"]
-RATED = [*BASIC, "rating", "userRatingCount", "priceLevel", "priceRange", "websiteUri"]
-# reviews는 요청해도 내려오지 않는 키가 있다(실제 호출로 확인). 내려오면 검증 근거로 쓰고, 없으면 나머지 필드로 판정한다
-RICH = [*RATED, "editorialSummary", "reviews", "parkingOptions", "accessibilityOptions", "regularOpeningHours",
-        "goodForGroups", "goodForChildren", "menuForChildren", "allowsDogs", "reservable", "outdoorSeating", "restroom",
-        "liveMusic", "dineIn", "takeout", "delivery", "servesBreakfast", "servesBrunch", "servesLunch", "servesDinner",
-        "servesVegetarianFood", "servesBeer", "servesWine", "servesCocktails", "servesDessert", "servesCoffee"]
+DEFAULT_PLACES_MODEL = "gemini-3.5-flash-lite"
+TTL = 60 * 60  # 같은 검색은 되풀이하지 않는다 (서버 메모리, 1시간)
 
 PRICE_LEVEL = {"PRICE_LEVEL_FREE": "무료", "PRICE_LEVEL_INEXPENSIVE": "저렴한 편", "PRICE_LEVEL_MODERATE": "보통",
                "PRICE_LEVEL_EXPENSIVE": "비싼 편", "PRICE_LEVEL_VERY_EXPENSIVE": "매우 비싼 편"}
@@ -37,10 +19,6 @@ PRICE_LEVEL = {"PRICE_LEVEL_FREE": "무료", "PRICE_LEVEL_INEXPENSIVE": "저렴�
 
 class PlacesError(Exception):
     pass
-
-
-def mask(fields):
-    return ",".join(f"places.{name}" for name in fields)
 
 
 def _money(value):
@@ -86,6 +64,7 @@ def to_cand(place, stage):
                        "currency": start["currency"]} if start else None,
         "summary": _text(place.get("editorialSummary")),
         "mapsUri": place.get("googleMapsUri") or "",
+        "mapsTitle": place.get("mapsTitle"),
         "website": place.get("websiteUri") or "",
         # 조건 검증에 쓰는 편의 정보. Google에 값이 있는 것만 남긴다
         "amenities": [item for item in (
@@ -97,7 +76,8 @@ def to_cand(place, stage):
             _yes(place.get("liveMusic"), "라이브 음악"), _yes(place.get("takeout"), "포장"), _yes(place.get("delivery"), "배달"),
             _yes(place.get("servesBrunch"), "브런치"), _yes(place.get("servesLunch"), "점심 영업"),
             _yes(place.get("servesDinner"), "저녁 영업"), alcohol,
-            _yes(place.get("servesDessert"), "디저트"), _yes(place.get("servesCoffee"), "커피")) if item],
+            _yes(place.get("servesDessert"), "디저트"), _yes(place.get("servesCoffee"), "커피"),
+            *(place.get("amenities") or [])) if item],
         "hours": hours.get("weekdayDescriptions") or [],
         # 리뷰는 조건 검증의 근거로만 쓰고 화면에 그대로 싣지 않는다 (키에 따라 Google이 리뷰를 주지 않으면 빈 목록)
         "reviews": [review for review in reviews if review][:5],
@@ -129,7 +109,8 @@ def for_ai(cand):
     if cand.get("type"):
         out["유형"] = cand["type"]
     if cand.get("rating") is not None:
-        out["평점"] = f'{plain_number(cand["rating"])} (리뷰 {cand.get("ratingCount") or 0}개)'
+        count = cand.get("ratingCount")
+        out["평점"] = plain_number(cand["rating"]) + (f" (리뷰 {count}개)" if count is not None else "")
     price = cand.get("priceRange")
     if price:
         out["가격대"] = f'{plain_number(price["start"])}~{_tail(price["end"])} {price["currency"]}'
@@ -178,71 +159,156 @@ def for_ai(cand):
     return out
 
 
-class Places:
-    """fetch(body, mask)를 주면 실제 호출 대신 그 함수가 돌려주는 places 목록을 쓴다 (테스트용)."""
+MAPS_PROMPT = """Use the Google Maps tool for each lookup. Return only a JSON object with
+a "places" array. Each place must be suitable for the requested category and be
+supported by its own Google Maps citation. Exclude permanently or temporarily
+closed businesses. Use the exact Google Maps citation title as "name" and the
+place ID as "placeId" when available. Keep official names and addresses as listed.
+Report lat, lng, address, type, rating (0–5), ratingCount, summary, amenities
+(array of short strings), and hours (array of strings) only when Google Maps
+explicitly supports them. Use null for unknown values. Do not guess coordinates,
+prices, opening hours or facilities. If Maps gives a per-person meal price range,
+return "priceRange" with numeric "start", numeric or null "end", and a three-letter
+"currency" code. Use priceLevel only when given by Maps: PRICE_LEVEL_FREE,
+PRICE_LEVEL_INEXPENSIVE, PRICE_LEVEL_MODERATE, PRICE_LEVEL_EXPENSIVE, or
+PRICE_LEVEL_VERY_EXPENSIVE. If none match, return {"places": []}."""
 
-    def __init__(self, key="", *, language="ko", fetch=None, timeout=20):
-        self.key, self.language, self.fetch, self.timeout = key or "", language or "ko", fetch, timeout
+
+def _label(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _title_key(value):
+    return " ".join(_label(value).split()).casefold()
+
+
+def _place_id(value):
+    return _label(value).removeprefix("places/")
+
+
+def _labels(values):
+    return [v.strip() for v in values if isinstance(v, str) and v.strip()] if isinstance(values, list) else []
+
+
+def _grounded_price(value):
+    if not isinstance(value, dict):
+        return None
+    start, end = value.get("start"), value.get("end")
+    currency = _label(value.get("currency")).upper()
+    if not is_number(start) or start < 0 or not re.fullmatch(r"[A-Z]{3}", currency):
+        return None
+    if end is not None and (not is_number(end) or end < start):
+        return None
+    return {
+        "startPrice": {"units": start, "currencyCode": currency},
+        "endPrice": {"units": end, "currencyCode": currency} if end is not None else None,
+    }
+
+
+def _grounded_places(candidate):
+    data = parse_json(Gemini.candidate_text(candidate), "Gemini 장소 검색")
+    rows = data.get("places") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise PlacesError("Gemini의 장소 목록을 읽지 못했어요.")
+
+    metadata = candidate.get("groundingMetadata")
+    chunks = metadata.get("groundingChunks") if isinstance(metadata, dict) else None
+    sources = {}
+    for chunk in chunks if isinstance(chunks, list) else []:
+        maps = chunk.get("maps") if isinstance(chunk, dict) else None
+        if isinstance(maps, dict) and _label(maps.get("uri")).startswith("https://") and _label(maps.get("title")):
+            sources.setdefault(_title_key(maps["title"]), {})[maps["uri"]] = maps
+
+    places = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        matches = sources.get(_title_key(row.get("name")), {})
+        place_id = _place_id(row.get("placeId"))
+        source = next((s for s in matches.values() if place_id and _place_id(s.get("placeId")) == place_id), None)
+        if source is None and len(matches) == 1:
+            source = next(iter(matches.values()))
+        if source is None:
+            continue
+
+        uri, title = _label(source["uri"]), _label(source["title"])
+        lat, lng = row.get("lat"), row.get("lng")
+        has_location = is_number(lat) and is_number(lng) and -90 <= lat <= 90 and -180 <= lng <= 180
+        rating, count = row.get("rating"), row.get("ratingCount")
+        places.append({
+            "id": _place_id(source.get("placeId")) or f"gm:{sha256(uri.encode()).hexdigest()[:24]}",
+            "displayName": {"text": title}, "mapsTitle": title, "googleMapsUri": uri,
+            "formattedAddress": _label(row.get("address")),
+            "location": {"latitude": lat, "longitude": lng} if has_location else None,
+            "primaryTypeDisplayName": {"text": _label(row.get("type"))},
+            "rating": rating if is_number(rating) and 0 <= rating <= 5 else None,
+            "userRatingCount": count if type(count) is int and count >= 0 else None,
+            "priceLevel": _label(row.get("priceLevel")), "priceRange": _grounded_price(row.get("priceRange")),
+            "editorialSummary": {"text": _label(row.get("summary"))}, "amenities": _labels(row.get("amenities")),
+            "regularOpeningHours": {"weekdayDescriptions": _labels(row.get("hours"))},
+        })
+    return places
+
+
+class Places:
+    """fetch(body)를 주면 실제 호출 대신 그 함수의 장소 목록을 쓴다 (테스트용)."""
+
+    def __init__(self, key="", *, model=DEFAULT_PLACES_MODEL, fetch=None, timeout=35):
+        self.gemini = Gemini(key or "", model)
+        self.fetch, self.timeout = fetch, timeout
         self.cache, self.guard = {}, threading.Lock()
 
     @property
     def ready(self):
-        return bool(self.fetch or self.key)
+        return bool(self.fetch or self.gemini.key)
 
     def status(self):
         if self.fetch:
             return "테스트용 가짜 데이터"
-        return "Google Places API" if self.key else "GOOGLE_MAPS_API_KEY가 없어요. .env에 Google Places API 키를 넣어 주세요."
+        if self.gemini.key:
+            return f"Gemini API · Google Maps ({self.gemini.model})"
+        return "GEMINI_API_KEY가 없어요. .env에 Google AI Studio 키를 넣어 주세요."
 
-    def search_text(self, body, fields):
-        field_mask = mask(fields)
-        full = {"languageCode": self.language, **body}
+    def search_text(self, body):
         if self.fetch:
-            return self.fetch(full, field_mask)
-        if not self.key:
+            return self.fetch(body)
+        if not self.gemini.key:
             raise PlacesError(self.status())
-        cache_key = json.dumps([full, field_mask], ensure_ascii=False, sort_keys=True)
+        cache_key = json.dumps(body, ensure_ascii=False, sort_keys=True)
         with self.guard:
             hit = self.cache.get(cache_key)
         if hit and time.time() - hit[0] < TTL:
             return hit[1]
-        request = Request(URL_SEARCH, data=json.dumps(full).encode(), method="POST", headers={
-            "Content-Type": "application/json", "X-Goog-Api-Key": self.key, "X-Goog-FieldMask": field_mask})
+
+        circle = (body.get("locationBias") or {}).get("circle")
+        query = {"query": body["textQuery"], "maxPlaces": body["pageSize"],
+                 "category": body.get("includedType") or "place matching the query"}
+        if circle:
+            query["nearbyRadiusMeters"] = circle["radius"]
+        request = {
+            "systemInstruction": {"parts": [{"text": MAPS_PROMPT}]},
+            "contents": [{"parts": [{"text": f"Find places for this lookup: {json.dumps(query, ensure_ascii=False)}"}]}],
+            "tools": [{"googleMaps": {}}],
+            "generationConfig": {"maxOutputTokens": 5000},
+        }
+        if circle:
+            request["toolConfig"] = {"retrievalConfig": {"latLng": circle["center"]}}
+
         try:
-            with urlopen(request, timeout=self.timeout) as response:
-                data = _read_json(response)
-        except HTTPError as error:
-            self.refuse(error.code, _read_json(error))
-        except TimeoutError:
-            raise PlacesError("Google Places의 응답이 너무 늦어요.") from None
-        except (URLError, OSError, HTTPException) as error:
-            slow = isinstance(getattr(error, "reason", None), TimeoutError)
-            raise PlacesError("Google Places의 응답이 너무 늦어요." if slow else "Google Places에 연결하지 못했어요.") from None
-        places = data.get("places") or []
+            candidate = self.gemini.generate_content(request, self.timeout)
+            places = _grounded_places(candidate)[:body["pageSize"]]
+        except ModelError as error:
+            message = str(error).replace(self.gemini.key, "[숨김]")
+            if error.kind == "auth":
+                message = "Gemini 장소 검색 권한을 확인해 주세요. GEMINI_API_KEY와 Google Maps Grounding 사용 설정이 필요해요."
+            raise PlacesError(message) from None
         with self.guard:
             self.cache[cache_key] = (time.time(), places)
         return places
 
-    @staticmethod
-    def refuse(status, data):
-        detail = data.get("error") if isinstance(data.get("error"), dict) else {}
-        message = detail.get("message") or f"HTTP {status}"
-        log.warning("[places] %s %s: %s", status, detail.get("status") or "", message)
-        if status == 400 and re.search(r"API key", message, re.I):
-            raise PlacesError("Google Places 키가 올바르지 않아요. .env의 GOOGLE_MAPS_API_KEY를 확인해 주세요.") from None
-        if status == 403:
-            raise PlacesError("Google Places를 쓸 수 없어요. 키가 올바른지, Google Cloud에서 “Places API (New)”를 켰는지 "
-                              f"확인해 주세요. ({message})") from None
-        if status == 429 and re.search(r"per day", message, re.I):
-            raise PlacesError("Google Places의 하루 사용 한도를 다 썼어요. 한도는 하루 뒤(미국 태평양 시간 자정)에 풀리고, "
-                              "Google Cloud 콘솔의 할당량에서 올릴 수 있어요.") from None
-        if status == 429:
-            raise PlacesError("Google Places 사용 한도에 걸렸어요. 잠시 뒤에 다시 시도해 주세요.") from None
-        raise PlacesError(f"Google Places 오류 ({status}): {message}") from None
-
     def find_place(self, query):
         """이름으로 장소 한 곳을 찾는다 (출발지 · 여행지를 OpenStreetMap에서 못 찾았을 때)"""
-        places = self.search_text({"textQuery": query, "pageSize": 1}, BASIC)
+        places = self.search_text({"textQuery": query, "pageSize": 1})
         return to_cand(places[0], "dest") if places else None
 
     def search_places(self, stage, queries, center, radius, limit=10):
@@ -256,7 +322,7 @@ class Places:
             if center:
                 body["locationBias"] = {"circle": {"center": {"latitude": center["lat"], "longitude": center["lng"]},
                                                    "radius": min(50000, radius)}}
-            for order, place in enumerate(p for p in self.search_text(body, RICH) if _is_open(p)):
+            for order, place in enumerate(p for p in self.search_text(body) if _is_open(p)):
                 if place.get("id") in seen:
                     seen[place["id"]]["hits"] += 1
                 else:
@@ -274,11 +340,3 @@ class Places:
             return x["hits"] * 3 - x["order"] * 0.25 + rated
 
         return [x["cand"] for x in sorted(found, key=score, reverse=True)[:limit]]
-
-
-def _read_json(response):
-    try:
-        data = json.load(response)
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}

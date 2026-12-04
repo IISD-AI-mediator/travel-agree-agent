@@ -18,7 +18,7 @@ from .geo import Geo
 from .graph import Workflow
 from .hotels import Hotels
 from .models import build_model
-from .places import Places
+from .places import DEFAULT_PLACES_MODEL, Places
 from .runner import Runner
 from .store import Store, part_by_token
 from .view import build_view, public_view, summary_view
@@ -46,7 +46,7 @@ def create_app(config=None, *, model=None, places=None, hotels=None, geo=None, f
     language = env.get("PLACES_LANGUAGE") or "ko"
     currency = env.get("HOTELS_CURRENCY") or "KRW"
     model = model or build_model(env)
-    places = places or Places(env.get("GOOGLE_MAPS_API_KEY") or env.get("GOOGLE_PLACES_API_KEY") or "", language=language)
+    places = places or Places(env.get("GEMINI_API_KEY"), model=env.get("PLACES_GEMINI_MODEL") or DEFAULT_PLACES_MODEL)
     hotels = hotels or Hotels(env.get("SERPAPI_API_KEY") or env.get("SERPAPI_KEY") or "", currency=currency,
                               country=env.get("HOTELS_COUNTRY") or "kr", language=language)
     geo = geo or Geo(url=env.get("GEO_URL"), language=language, user_agent=env.get("GEO_USER_AGENT"))

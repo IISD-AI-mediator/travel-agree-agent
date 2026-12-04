@@ -1,7 +1,7 @@
 """실제 키로 연결을 점검한다.  실행: python scripts/check_live_providers.py
 
 다른 AI를 시험하려면 AI_PROVIDER=openai처럼 환경변수를 주고 실행한다.
-AI 한 번, OpenStreetMap 한 번, Google Places 한 번, 조건 검증 한 번, 숙박 요금 조회(SerpApi) 한 번을 실제로 호출하므로 소액의 사용량이 발생한다.
+AI, OpenStreetMap, Gemini 지도 검색, 조건 검증, 숙박 요금 조회(SerpApi)를 실제로 호출하므로 사용량이 발생한다.
 """
 
 import sys
@@ -59,7 +59,7 @@ def main():
         failed = True
         print("✗ AI 키가 없어 AI 점검을 건너뜁니다.\n")
 
-    # 여행지의 위치는 OpenStreetMap에서 찾는다 (키 없음). Google Places의 하루 한도는 숙소 · 음식점 검색에 쓴다
+    # 여행지의 위치는 OpenStreetMap에서 찾는다 (키 없음).
     def locate():
         dest = geo.find_place("강원특별자치도 강릉시")
         if not dest:
@@ -82,12 +82,12 @@ def main():
                         return f'{cand["priceRange"]["start"]}~{end} {cand["priceRange"]["currency"]}'
                     return cand["priceLevel"] or "가격 정보 없음"
                 return "\n  ".join(
-                    f'{c["name"]} · ★{c["rating"] if c["rating"] is not None else "-"} ({c["ratingCount"] or 0}) · '
-                    f'{price(c)} · 리뷰 {len(c["reviews"])}건' for c in found["cands"])
-            step("Google Places — 음식점 찾기 (강릉 맛집)", restaurants)
+                    f'{c["name"]} · ★{c["rating"] if c["rating"] is not None else "-"} · {price(c)}'
+                    for c in found["cands"])
+            step("Gemini 지도 검색 — 음식점 찾기 (강릉 맛집)", restaurants)
     else:
         failed = True
-        print("✗ Google Places 키가 없어 장소 점검을 건너뜁니다.\n")
+        print("✗ GEMINI_API_KEY가 없어 장소 점검을 건너뜁니다.\n")
 
     if setup["ai"] and found["cands"]:
         def verify():
@@ -105,7 +105,7 @@ def main():
             return "\n  ".join(f'{c["name"]}: {" | ".join(cell(c, k) for k in conds)}' for c in found["cands"])
         step("필수조건 검증 — 실제 장소 데이터로 조건 판정", verify)
 
-    # 숙소: Google 호텔에서 2주 뒤 1박 요금과 함께 숙소를 받아, 여행지 안에 있는 곳을 고른다 (숙소 단계는 Google Places를 쓰지 않는다)
+    # 숙소: Google 호텔에서 2주 뒤 1박 요금을 받아, 여행지 안에 있는 곳을 고른다.
     if setup["hotels"]:
         check_in = add_days(datetime.now(timezone.utc).date().isoformat(), 14)
 

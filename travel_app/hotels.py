@@ -1,7 +1,7 @@
 """숙박 요금 — SerpApi의 Google Hotels API
 
-Google Places에는 숙박 요금이 없어서, 같은 검색어를 Google 호텔에서 여행 날짜로 조회해 1박 최저가를 가져온다.
-가져온 숙소를 Google Places 후보와 이름 · 좌표로 맞춰 요금을 붙인다. 맞는 곳이 없으면 요금은 비워 둔다(지어내지 않는다).
+Google 호텔에서 여행 날짜로 조회해 1박 최저가를 가져온다.
+지도 검색으로 찾은 숙소와 이름 · 좌표가 일치하면 요금을 붙인다.
 문서: https://serpapi.com/google-hotels-api
 """
 
@@ -251,7 +251,7 @@ class Hotels:
 
     @staticmethod
     def prop_to_cand(prop, stay_price):
-        """Google 호텔에만 있는 숙소를 후보로 만든다 (Google Places 후보와 같은 모양)"""
+        """Google 호텔에만 있는 숙소를 후보로 만든다."""
         # Google 호텔은 펜션 · 모텔 · 게스트하우스도 모두 hotel로 내려 준다. 등급이 있을 때만 호텔이라고 적는다
         kind = (KIND[prop["kind"]] if prop["kind"] == "vacation rental"
                 else f'{prop["hotelClass"]}성급 호텔' if prop["hotelClass"] else "숙소")
@@ -287,10 +287,10 @@ class Hotels:
             return list(pool.map(lambda query: self.search_hotels(query, check_in, nights, adults), queries))
 
     def search_stays(self, queries, check_in, nights, adults):
-        """숙소 후보를 Google 호텔에서만 만든다 (Google Places를 쓰지 않는다).
+        """Google 호텔 응답에서 날짜별 요금이 있는 숙소를 후보로 만든다.
 
         검색어마다 조회해 합치고, 여러 검색어에 걸린 곳 · 검색 순위가 높은 곳 · 평점이 좋은 곳을 앞에 둔다.
-        그 날짜에 요금이 나온 숙소만 돌려준다. 반환: 후보 목록 (Google Places 후보와 같은 모양, stayPrice 포함)
+        후보 목록에는 stayPrice가 포함된다.
         """
         trip = {"checkIn": check_in, "nights": nights, "adults": adults}
         seen = {}

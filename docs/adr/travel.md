@@ -58,7 +58,7 @@
 | Decision | 여행지는 AI가 제안한 지역을 OpenStreetMap(Nominatim)에서 확인하고 위치와 행정 구역 경계를 받는다. 숙소는 SerpApi의 Google 호텔을 여행 날짜로 조회해 1박 최저가 · 등급 · 시설과 함께 받고, 여행지 경계 안의 곳만 후보로 삼는다. 음식점은 Google Places에서 정해진 숙소 근처를 찾는다. 해외 음식점의 현지 통화 가격대는 공개 환율로 환산한다. |
 | Consequence | Google Places 호출이 음식점 단계로 줄어든다. OpenStreetMap은 1초에 한 번만 요청하므로 여행지 후보를 찾는 데 5~10초가 더 걸린다. Google 호텔을 쓸 수 없으면 Google Places로 숙소를 찾고, 요금 조건은 미확인이 된다. |
 | Governance | 테스터는 여행지 · 숙소 단계에서 Google Places를 부르지 않는지, 경계 밖 숙소가 빠지는지, 환율을 못 받으면 환산 금액이 없는지 확인한다. |
-| Notes | [지도](../../travel_app/geo.py) · [숙소와 요금](../../travel_app/hotels.py) · [음식점](../../travel_app/places.py) · [환율](../../travel_app/fx.py) |
+| Notes | 음식점과 지도 보조 조회의 제공사를 Gemini API의 Google Maps Grounding으로 변경했다. [지도](../../travel_app/geo.py) · [숙소와 요금](../../travel_app/hotels.py) · [음식점](../../travel_app/places.py) · [환율](../../travel_app/fx.py) |
 
 ## ADR-006 · 모드와 공개 범위
 

@@ -233,14 +233,18 @@ class Gemini(Model):
     BLOCKED = ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION", "SPII")
 
     def call(self, system, messages, schema, max_tokens, timeout):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{quote(self.model, safe='-._')}:generateContent"
-        data = self.post(url, {"x-goog-api-key": self.key}, {
+        candidate = self.generate_content({
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
                          for m in messages],
             "generationConfig": {"responseMimeType": "application/json",
                                  "responseSchema": compile_schema(schema, "gemini"), "maxOutputTokens": max_tokens},
         }, timeout)
+        return parse_json(self.candidate_text(candidate), self.label)
+
+    def generate_content(self, body, timeout):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{quote(self.model, safe='-._')}:generateContent"
+        data = self.post(url, {"x-goog-api-key": self.key}, body, timeout)
         feedback = data.get("promptFeedback")
         if isinstance(feedback, dict) and feedback.get("blockReason"):
             raise ModelError("Gemini가 이 요청에는 답하지 않았어요.", "refusal")
@@ -250,10 +254,14 @@ class Gemini(Model):
             raise ModelError("Gemini가 이 요청에는 답하지 않았어요.", "refusal")
         if candidate.get("finishReason") == "MAX_TOKENS":
             raise ModelError("Gemini의 응답이 중간에 끊겼어요.", "bad_output")
+        return candidate
+
+    @staticmethod
+    def candidate_text(candidate):
         content = candidate.get("content") if isinstance(candidate.get("content"), dict) else {}
         parts = content.get("parts") if isinstance(content.get("parts"), list) else []
-        return parse_json("".join(p["text"] for p in parts if isinstance(p, dict) and not p.get("thought")
-                                  and isinstance(p.get("text"), str)), self.label)
+        return "".join(p["text"] for p in parts if isinstance(p, dict) and not p.get("thought")
+                       and isinstance(p.get("text"), str))
 
 
 class Unavailable:
