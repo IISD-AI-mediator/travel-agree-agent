@@ -13,9 +13,13 @@ def case_for(room):
     pool = stage["pool"]
     passing = decisions.pass_set(stage["matrix"], pool, conds)
     rounds = (stage.get("fight") or {}).get("discussionRounds", 0)
+    compromise = stage.get("compromiseSearch")
+    picked = room.get("picked") or {}
     if mode == "fighter":
         eligible = pool
         allowed = ["recommend", *(["discuss"] if rounds < MAX_DISCUSSION_ROUNDS else [])]
+        if not compromise:
+            allowed.append("search_compromise")
         size = min(FIGHT_PICK_SIZE, len(pool))
     else:
         eligible = passing
@@ -38,8 +42,12 @@ def case_for(room):
                        for c in conds],
         })
     return {"stage": sk, "mode": mode, "allowed_actions": allowed, "candidates": candidates,
+            "region": {"origin": room.get("origin"), "dest": (picked.get("dest") or {}).get("name"),
+                       "stay": (picked.get("stay") or {}).get("name")},
+            "compromise_search": compromise["status"] if compromise else None,
             "ranked_ids": [c["id"] for c in ranked], "max_recommendations": size,
-            "conditions": [{"owner": c["pid"], "label": c["label"], "level": c["level"], "limit": c.get("limit")}
+            "conditions": [{"owner": c["pid"], "label": c["label"], "level": c["level"], "type": c["type"],
+                            "limit": c.get("limit")}
                            for c in conds],
             "participants": [{"id": p["id"], "name": p["name"]} for p in room["parts"]],
             "discussion_round": rounds, "max_discussion_rounds": MAX_DISCUSSION_ROUNDS,
@@ -71,7 +79,7 @@ def validate_verdict(out, case):
         reject()
     if action == "tie" and (len(ids) < 2 or not set(ids) <= set(case["tie_ids"])):
         reject()
-    if action in ("ask", "relax", "discuss", "fight") and ids:
+    if action in ("ask", "relax", "discuss", "fight", "search_compromise") and ids:
         reject()
     turns = out.get("turns", [])
     if not isinstance(turns, list):
@@ -90,6 +98,24 @@ def validate_verdict(out, case):
             seen.add(turn["participant"])
     elif turns:
         reject()
+    searches = out.get("searches", [])
+    if not isinstance(searches, list):
+        reject()
+    if action == "search_compromise":
+        if not 1 <= len(searches) <= 2:
+            reject()
+        queries = set()
+        for search in searches:
+            if (not isinstance(search, dict) or not isinstance(search.get("query"), str)
+                    or not 1 <= len(search["query"].strip()) <= 160 or not isinstance(search.get("name"), str)
+                    or len(search["name"].strip()) > 40 or (case["stage"] == "dest" and not search["name"].strip())):
+                reject()
+            normalized = " ".join(search["query"].casefold().split())
+            if normalized in queries:
+                reject()
+            queries.add(normalized)
+    elif searches:
+        reject()
     refs = {(c["id"], check["key"]) for c in case["candidates"] for check in c["checks"]}
     for ref in evidence:
         if (not isinstance(ref, dict) or not isinstance(ref.get("candidate"), str)
@@ -103,4 +129,5 @@ def validate_verdict(out, case):
             reject()
     return {"action": action, "candidate_ids": ids, "rationale": why.strip(),
             "turns": [{"participant": t["participant"], "instruction": t["instruction"].strip()} for t in turns],
+            "searches": [{"name": item["name"].strip(), "query": item["query"].strip()} for item in searches],
             "evidence": [{"candidate": r["candidate"], "condition": r["condition"]} for r in evidence]}

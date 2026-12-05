@@ -4,6 +4,7 @@
           ├─ plan_search → fetch_places → verify_conditions    후보 탐색 Agent (LLM) → 장소 API → 필수조건 검증 (LLM)
           ├─ compare → supervisor → recommend                  일반 모드: AI 판사 → 추천
           └─ plan_beat → write_lines → speak → supervisor       파이터 모드: 토론 → AI 판사
+                                              ↕ find_compromise  필요할 때 절충 후보 탐색·검증
 
 사람의 입력을 기다리는 곳에서 그래프가 끝난다. 할 일은 방에 저장된 상태에서 정해지므로(store.step_of),
 입력이 오거나 프로세스가 다시 시작되면 실행기가 그 단계부터 이어 간다.
@@ -32,7 +33,7 @@ log = logging.getLogger(__name__)
 # 노드가 실패했을 때 화면에 알리는 자리. "다시 시도"를 누르면 저장된 단계부터 이어 간다
 ERROR_STEP = {"design_questions": "questions", "plan_search": "search", "fetch_places": "search",
               "verify_conditions": "search", "compare": "search", "recommend": "search", "plan_beat": "fight",
-              "write_lines": "fight", "speak": "fight", "supervisor": "judge"}
+              "write_lines": "fight", "speak": "fight", "supervisor": "judge", "find_compromise": "judge"}
 EXPECTED = (Problem, ModelError, PlacesError, HotelsError, GeoError)
 
 
@@ -52,7 +53,8 @@ class Workflow:
         # A restarted process may enter at any previously committed node.
         routes = {"design_questions": [], "plan_search": ["fetch_places"], "fetch_places": ["verify_conditions"],
                   "verify_conditions": ["compare", "plan_beat"], "compare": ["supervisor"], "recommend": [],
-                  "supervisor": ["recommend", "plan_beat", "speak"],
+                  "supervisor": ["recommend", "plan_beat", "speak", "find_compromise"],
+                  "find_compromise": ["supervisor"],
                   "plan_beat": ["write_lines"], "write_lines": ["speak"],
                   "speak": ["speak", "plan_beat", "supervisor", "design_questions"]}
         graph = StateGraph(RunState)
@@ -196,7 +198,7 @@ class Workflow:
         if sk == "stay":
             found["stayPriced"] = bool(found.get("stayPriced") or extra.get("stayPriced"))
 
-    def find_destinations(self, snapshot, proposed):
+    def find_destinations(self, snapshot, proposed, *, confirmed_names=False):
         """AI가 제안한 여행지가 실제로 있는 곳인지 지도에서 확인하고 위치를 붙인다.
 
         지명의 위치는 OpenStreetMap에 먼저 묻는다 (geo.py). 못 찾았을 때는 Claude로 웹 검색을 한다.
@@ -228,8 +230,11 @@ class Workflow:
             place = locate(item["query"])
             if not place or not place.get("location"):
                 continue
+            name = place.get("name") if confirmed_names else str(item["name"]).strip()[:20]
+            if not name:
+                continue
             if place["id"] not in pool and place["id"] != origin.get("id"):
-                pool[place["id"]] = {**place, "name": str(item["name"]).strip()[:20], "stage": "dest",
+                pool[place["id"]] = {**place, "name": name, "stage": "dest",
                                      "distanceKm": distance_km(origin.get("location"), place["location"])}
         # 지도가 응답하지 않아 한 곳도 확인하지 못했으면, 후보가 없다고 하지 않고 그 오류를 알린다
         if not pool and errors:
@@ -299,14 +304,17 @@ class Workflow:
         return {"stayPriced": True,
                 "pool": settle(ordered, [*ordered, *(cand for cand in pool if not in_region(cand))])}
 
-    def verify_conditions(self, snapshot):
-        sk = cur_key(snapshot)
+    def verify_pool(self, snapshot, sk, pool):
         # 같은 조건을 여러 사람이 냈으면 한 번만 검증한다
         unique = {cond["vkey"]: {"key": cond["vkey"], "label": cond["label"], "type": cond["type"], "limit": cond["limit"]}
                   for cond in conds_of(snapshot, sk)}
-        matrix = self.agents.verify(
+        return self.agents.verify(
             stage=sk, origin=snapshot["origin"], dest=(snapshot["picked"].get("dest") or {}).get("name"),
-            cands=snapshot["stages"][sk]["pool"], conds=list(unique.values()))
+            cands=pool, conds=list(unique.values()))
+
+    def verify_conditions(self, snapshot):
+        sk = cur_key(snapshot)
+        matrix = self.verify_pool(snapshot, sk, snapshot["stages"][sk]["pool"])
 
         def apply(room):
             stage = room["stages"][sk]
@@ -346,9 +354,14 @@ class Workflow:
             current_case = case_for(room)
             checked = validate_verdict(verdict, current_case)
             stage = room["stages"][sk]
+            action, ids = checked["action"], checked["candidate_ids"]
+            if action == "search_compromise":
+                stage["compromiseSearch"] = {"status": "pending", "searches": checked["searches"]}
+                stage["judgePending"] = True
+                room["next_at"] = 0
+                return
             stage["judge"] = {**checked, "at": time.time()}
             stage["judgePending"] = False
-            action, ids = checked["action"], checked["candidate_ids"]
             if action == "fight":
                 begin_fight(room, sk)
                 return
@@ -369,6 +382,76 @@ class Workflow:
                                "effect": {"pending": pending}}]
             room["next_at"] = 0
         return apply
+
+    def find_compromise(self, snapshot):
+        """실제 절충 후보를 찾아 새 후보만 검증한 뒤 판사에게 돌려준다."""
+        sk = cur_key(snapshot)
+        stage = snapshot["stages"][sk]
+        searches = stage["compromiseSearch"]["searches"]
+        additions, matrix, found, status = [], {}, {}, "empty"
+        try:
+            if sk == "dest":
+                found = self.find_destinations(snapshot, searches, confirmed_names=True)
+            else:
+                dest = snapshot["picked"]["dest"]["name"]
+                queries = [item["query"] if item["query"].startswith(dest) else f'{dest} {item["query"]}'
+                           for item in searches]
+                found = self.find_places(snapshot, sk, queries)
+
+            ids = {cand["id"] for cand in stage["pool"]}
+            names = {" ".join(cand["name"].casefold().split()) for cand in stage["pool"]}
+            for cand in found.pop("pool"):
+                name = " ".join(cand["name"].casefold().split())
+                if cand["id"] in ids or name in names or not self.in_compromise_region(snapshot, sk, cand):
+                    continue
+                additions.append(cand)
+                ids.add(cand["id"])
+                names.add(name)
+                if len(additions) == FIGHT_PICK_SIZE:
+                    break
+            if additions:
+                matrix = self.verify_pool(snapshot, sk, additions)
+                status = "found"
+        except EXPECTED as error:
+            log.warning("[%s] 절충 후보를 더 확인하지 못했어요: %s", sk, error)
+            additions, matrix, found, status = [], {}, {}, "unavailable"
+
+        areas = {cand["id"]: cand.pop("area") for cand in additions if cand.get("area")}
+
+        def apply(room):
+            stage = room["stages"][sk]
+            stage["compromiseSearch"] = {"status": status}
+            if additions:
+                room["areas"].update(areas)
+                for cand in additions:
+                    room["cands"][cand["id"]] = cand
+                    stage["fight"]["alive"].append(cand["id"])
+                stage["pool"].extend(additions)
+                stage["matrix"].update(matrix)
+                if found.get("stayPriced"):
+                    room["stayPriced"] = True
+                if "originPlace" in found:
+                    room["originPlace"] = found["originPlace"]
+            room["next_at"] = 0
+        return apply
+
+    @staticmethod
+    def in_compromise_region(room, sk, cand):
+        location = cand.get("location")
+        if sk == "dest" or not location:
+            return bool(location)
+        dest = room["picked"]["dest"]
+        stay = room["picked"].get("stay") if sk == "food" else None
+        area = room["areas"].get(dest["id"])
+        if area and not in_area(area, location):
+            return False
+        if stay and stay.get("location"):
+            km = distance_km(stay["location"], location)
+            return km is not None and km <= 8
+        if area:
+            return True
+        km = distance_km(dest.get("location"), location)
+        return km is not None and km <= REGION_KM
 
     def recommend(self, snapshot):
         sk = cur_key(snapshot)

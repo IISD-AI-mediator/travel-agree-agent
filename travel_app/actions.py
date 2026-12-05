@@ -59,13 +59,27 @@ def _flat(text):
     return re.sub(r"\s+", "", str(text or ""))
 
 
+def require_unconflicted(mine):
+    if mine.get("inputConflict"):
+        raise Problem("서로 충돌하는 답변부터 다시 골라 주세요.", 409, "input_conflict")
+
+
+def input_snapshot(mine):
+    return (mine["answers"], mine["chat"], mine["method"], mine["drafted"], mine.get("inputConflict"))
+
+
+def check_input_snapshot(mine, original):
+    if input_snapshot(mine) != original:
+        raise Problem("확인하는 동안 답변이 바뀌었어요. 다시 시도해 주세요.", 409, "input_changed")
+
+
 class Actions:
     def __init__(self, store, agents, model, places, hotels, wake):
         self.store, self.agents, self.wake = store, agents, wake
         self.model, self.places, self.hotels = model, places, hotels
         self.handlers = {
             "method": self.set_method, "answer": self.set_answer, "chat": self.chat, "more": self.more,
-            "summarize": self.summarize, "level": self.set_level, "submit": self.submit,
+            "summarize": self.summarize, "resolveInput": self.resolve_input, "level": self.set_level, "submit": self.submit,
             "persona": self.set_persona, "preview": self.preview, "ackMode": self.ack_mode,
             "close": self.close, "askAnswer": self.ask_answer, "picks": self.picks, "intervene": self.intervene,
             "relax": self.relax, "tieVote": self.tie_vote, "hostPick": self.host_pick, "ack": self.ack,
@@ -105,6 +119,7 @@ class Actions:
     @transaction
     def set_answer(self, room, part, body):
         _, mine, current = input_stage(room, part, body.get("stage"))
+        require_unconflicted(mine)
         key = body.get("key")
         question = next((q for q in current["questions"] if q["key"] == key), None)
         if not question:
@@ -130,29 +145,28 @@ class Actions:
         mine["drafted"] = False
 
     def agent_turn(self, room_id, pid, stage, say=None, method=None):
-        """대리인 Agent와 한 번 주고받는다. say: 사용자가 보낸 말. 답을 받지 못한 말은 되돌려, 다시 보낼 수 있게 한다"""
-        def begin(room):
-            part = part_of(room, pid)
-            sk, mine, current = input_stage(room, part, stage)
-            if say:
-                mine["chat"].append({"role": "user", "text": say})
-                mine["drafted"], mine["chatDone"] = False, False
-            return {"name": part["name"], "stage": sk, "context": context(room, sk), "questions": current["questions"],
-                    "answered": list(mine["answers"]), "chat": list(mine["chat"])}
-
-        request = self.store.update(room_id, begin)
+        """사용자 발언과 대리인의 답은 둘 다 준비됐을 때 함께 저장한다."""
+        room = self.store.read(room_id)
+        part = part_of(room, pid)
+        sk, mine, current = input_stage(room, part, stage)
+        require_unconflicted(mine)
+        if method == "chat" and not say and mine["chat"]:
+            return  # 다른 요청에서 첫 대화를 이미 열었다.
+        original = input_snapshot(mine)
+        user_message = {"role": "user", "text": say} if say else None
+        chat = [*mine["chat"], user_message] if user_message else mine["chat"]
         try:
-            reply = self.agents.chat_reply(**request)
+            reply = self.agents.chat_reply(name=part["name"], stage=sk, context=context(room, sk),
+                                           questions=current["questions"], answered=list(mine["answers"]), chat=chat)
         except Exception as error:
-            def undo(room):
-                chat = part_of(room, pid)["st"][request["stage"]]["chat"]
-                if say and chat and chat[-1] == {"role": "user", "text": say}:
-                    chat.pop()
-            self.store.update(room_id, undo)
             raise outside(error) from None
 
         def finish_turn(room):
-            mine = part_of(room, pid)["st"][request["stage"]]
+            _, mine, _ = input_stage(room, part_of(room, pid), sk)
+            check_input_snapshot(mine, original)
+            if user_message:
+                mine["chat"].append(user_message)
+                mine["drafted"], mine["inputChecked"] = False, False
             mine["chat"].append({"role": "agent", "text": str(reply["reply"]).strip()})
             mine["chatDone"] = bool(reply.get("done"))
             if method:
@@ -162,6 +176,7 @@ class Actions:
     def set_method(self, room_id, pid, body):
         def choose(room):
             _, mine, _ = input_stage(room, part_of(room, pid), body.get("stage"))
+            require_unconflicted(mine)
             if body.get("method") != "chat":
                 mine["method"] = "quick"
                 return False
@@ -189,20 +204,41 @@ class Actions:
         room = self.store.read(room_id)
         part = part_of(room, pid)
         sk, mine, current = input_stage(room, part, body.get("stage"))
+        if mine.get("inputConflict") and not mine["inputConflict"]["pending"]:
+            require_unconflicted(mine)
+        original = input_snapshot(mine)
         # 질문지에서 고른 답을 하나씩 넘긴다. "상관없어요"로 답한 질문은 조건이 아니므로 넘기지 않는다
         recap = []
         for question in current["questions"]:
             answer = mine["answers"].get(question["key"])
             if not answer or answer.get("none"):
                 continue
-            recap.extend({"q": question["q"], "a": value}
+            recap.extend({"key": question["key"], "q": question["q"], "a": value}
                          for value in [*(answer.get("values") or []), *(answer.get("customs") or [])] if value)
         try:
-            found = self.agents.extract_conditions(name=part["name"], stage=sk, context=context(room, sk), recap=recap,
-                                                   chat=mine["chat"])
+            review = self.agents.extract_conditions(name=part["name"], stage=sk, context=context(room, sk), recap=recap,
+                                                    chat=mine["chat"])
         except Exception as error:
             raise outside(error) from None
 
+        def current_input(room):
+            _, latest, _ = input_stage(room, part_of(room, pid), sk)
+            check_input_snapshot(latest, original)
+            return latest
+
+        if issue := review.get("conflict"):
+            def request_correction(room):
+                latest = current_input(room)
+                latest["inputConflict"] = {
+                    "id": secrets.token_hex(8), "reason": issue["reason"], "question": issue["question"],
+                    "answers": [{"key": recap[i]["key"], "a": recap[i]["a"]} for i in issue["answer_indexes"]],
+                    "chatIndexes": issue["chat_indexes"], "pending": False,
+                }
+                latest["drafted"], latest["inputChecked"] = False, False
+            self.store.update(room_id, request_correction)
+            return
+
+        found, superseded = review["conditions"], review["superseded"]
         # 질문지에서 고른 답은 내 조건에 반드시 나와야 한다. AI가 정리하면서 빠뜨린 답은 고른 말 그대로 조건으로 넣는다
         # (AI가 "당연한 답"이라며 빼는 일이 있었다. 넣을지 말지는 AI가 아니라 사용자가 고른 것으로 정한다)
         def covers(cond, index):
@@ -215,12 +251,12 @@ class Actions:
             own = [cond for cond in found if cond["from"] == index]
             if own:
                 ordered.extend(own)
-            elif not any(covers(cond, index) for cond in found):
+            elif index not in superseded and not any(covers(cond, index) for cond in found):
                 ordered.append({"label": answer["a"][:40], "type": "want", "limit": None})
         ordered.extend(cond for cond in found if not 0 <= cond["from"] < len(recap))
 
         def write(room):
-            _, mine, _ = input_stage(room, part_of(room, pid), sk)
+            mine = current_input(room)
             old = {cond["label"]: cond for cond in mine["conds"]}
             seen, mine["conds"] = set(), []
             for cond in ordered:
@@ -235,8 +271,47 @@ class Actions:
                     "stage": sk, "label": label, "vkey": label,
                     # 꼭 지켜요 / 양보 가능해요는 사용자가 직접 고른다. Agent가 미리 골라 두지 않는다
                     "type": cond["type"], "limit": cond["limit"], "level": previous["level"] if previous else None})
-            mine["drafted"] = True
+            mine["drafted"], mine["inputChecked"] = True, True
+            mine["inputConflict"] = None
         self.store.update(room_id, write)
+
+    @transaction
+    def resolve_input(self, room, part, body):
+        _, mine, current = input_stage(room, part, body.get("stage"))
+        issue = mine.get("inputConflict")
+        if not issue or issue["id"] != body.get("conflictId") or issue["pending"]:
+            raise Problem("다시 답할 질문이 바뀌었어요. 현재 안내를 확인해 주세요.", 409, "input_changed")
+        if "key" in body:
+            key = body["key"]
+            if not any(answer["key"] == key for answer in issue["answers"]):
+                raise Problem("충돌하는 질문만 수정해 주세요.", code="bad_key")
+            question = next(q for q in current["questions"] if q["key"] == key)
+            values, customs = body.get("values", []), body.get("customs", [])
+            if (not isinstance(values, list) or not isinstance(customs, list)
+                    or not all(isinstance(value, str) and value in question["options"] for value in values)
+                    or len(customs) > 8 or not all(isinstance(value, str) and 1 <= len(value.strip()) <= 60 for value in customs)):
+                raise Problem("이 질문의 답변을 확인해 주세요.", code="bad_value")
+            choices = list(dict.fromkeys(values))
+            written = list(dict.fromkeys(value.strip() for value in customs))
+            if body.get("none") is True:
+                answer = {"none": True}
+            elif 1 <= len(choices) + len(written) and (question["multi"] or len(choices) + len(written) == 1):
+                answer = {"values": choices, "customs": written}
+            else:
+                raise Problem("선택지를 골라 주세요.", code="bad_value")
+            mine["answers"][key] = answer
+        else:
+            text = body.get("text")
+            if not issue["chatIndexes"] or not isinstance(text, str) or not text.strip():
+                raise Problem("충돌하는 의견에 다시 답해 주세요.", code="bad_value")
+            mine["chat"].extend([
+                {"role": "agent", "text": issue["question"]},
+                {"role": "user", "text": text.strip()[:300], "clarification": {
+                    "question": issue["question"], "answers": issue["answers"], "chat_indexes": issue["chatIndexes"],
+                }},
+            ])
+        issue["pending"] = True
+        mine["drafted"], mine["inputChecked"] = False, False
 
     @transaction
     def set_level(self, room, part, body):
@@ -246,15 +321,27 @@ class Actions:
             raise Problem("조건을 찾을 수 없어요.", code="bad_cond")
         cond["level"] = body["level"]
 
-    @transaction
-    def submit(self, room, part, body):
-        _, mine, _ = input_stage(room, part, body.get("stage"))
-        if not mine["drafted"]:
-            raise Problem("조건을 먼저 정리해 주세요.", code="not_ready")
-        if any(not cond["level"] for cond in mine["conds"]):
-            raise Problem("조건마다 하나씩 골라 주세요.", code="need_level")
-        mine["submitted"] = True
-        maybe_start(room)
+    def submit(self, room_id, pid, body):
+        stage = body.get("stage")
+        room = self.store.read(room_id)
+        _, mine, _ = input_stage(room, part_of(room, pid), stage)
+        require_unconflicted(mine)
+        recheck = mine["drafted"] and not mine.get("inputChecked")
+        if recheck:
+            self.summarize(room_id, pid, body)
+
+        def write(room):
+            _, latest, _ = input_stage(room, part_of(room, pid), stage)
+            if recheck and latest.get("inputConflict"):
+                return  # 이전 버전의 초안에서 찾은 모순을 개인 화면에 전달한다.
+            require_unconflicted(latest)
+            if not latest["drafted"] or not latest.get("inputChecked"):
+                raise Problem("조건을 먼저 정리해 주세요.", code="not_ready")
+            if any(not cond["level"] for cond in latest["conds"]):
+                raise Problem("조건마다 하나씩 골라 주세요.", code="need_level")
+            latest["submitted"] = True
+            maybe_start(room)
+        self.store.update(room_id, write)
 
     # ---------- 모드 결정 · 조율 시작 ----------
 

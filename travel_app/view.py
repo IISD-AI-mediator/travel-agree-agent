@@ -212,6 +212,14 @@ def build_view(room, pid, provider):
     mine = _mine(me, sk)
     total = len(room["parts"])
     picked = room["picked"]
+    issue = ps.get("inputConflict")
+    input_conflict = None
+    if issue:
+        input_conflict = {
+            "id": issue["id"], "reason": issue["reason"], "question": issue["question"],
+            "questionKeys": list(dict.fromkeys(a["key"] for a in issue["answers"])),
+            "canChat": bool(issue["chatIndexes"]), "pending": issue["pending"],
+        }
 
     cur = {
         "key": sk, "label": STAGE_LABEL[sk], "phase": stage["phase"],
@@ -220,11 +228,12 @@ def build_view(room, pid, provider):
         "stay": picked["stay"]["name"] if picked.get("stay") else None,
         "preparing": not stage["questions"],      # 질문 설계 Agent가 질문지를 만드는 중
         "error": stage["error"],                  # AI나 장소 API 호출이 실패했을 때: {step, message}
-        "judging": step_of(room) == "supervisor",
+        "judging": step_of(room) in ("supervisor", "find_compromise"),
         "search": (stage["search"] or {}).get("step"),  # find → verify → done
         "questions": [] if ps["submitted"] or not stage["questions"] else stage["questions"],
         "my": {
-            "method": ps["method"], "answers": dict(ps["answers"]), "chat": list(ps["chat"]), "chatDone": ps["chatDone"],
+            "method": ps["method"], "answers": dict(ps["answers"]), "chatDone": ps["chatDone"],
+            "chat": [{"role": m["role"], "text": m["text"]} for m in ps["chat"]], "inputConflict": input_conflict,
             "conds": [{"id": cond["id"], "label": cond["label"], "level": cond["level"]} for cond in ps["conds"]],
             "drafted": ps["drafted"], "submitted": ps["submitted"], "picks": ps["picks"], "intervened": ps["intervened"],
         },

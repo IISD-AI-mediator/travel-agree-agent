@@ -61,7 +61,9 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 | `lastFight` | 방금 끝난 싸움의 기록 (결론을 확인하기 전까지) |
 | `results` | 정해진 단계별 결과 |
 
-`cur.error`는 AI나 장소 API가 답하지 못했을 때 `{"step": "questions"|"search"|"fight", "message": "…"}`가 된다. 이때 흐름은 멈춰 있고, 아무 참여자나 `retry`를 보내면 저장된 단계부터 이어 간다.
+`cur.error`는 AI나 장소 API가 답하지 못했을 때 `{"step": "questions"|"search"|"fight"|"judge", "message": "…"}`가 된다. 이때 흐름은 멈춰 있고, 아무 참여자나 `retry`를 보내면 저장된 단계부터 이어 간다.
+
+`cur.my.inputConflict`는 내 답변에 모순이 있을 때 `id`, `reason`, `question`, `questionKeys[]`, `canChat`, `pending`을 담는다. `questionKeys`는 다시 답할 수 있는 원래 질문의 키다. `canChat`이 참이면 안내된 쟁점에 대화로 답할 수 있다. `pending`이 참이면 수정한 답이 저장됐고 `summarize`를 다시 보낼 수 있다.
 
 ## 행동
 
@@ -71,11 +73,12 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 | --- | --- | --- |
 | `method` | `stage`, `method`(`quick`, `chat`) | 간단 질문형 또는 대화형 선택. 대화형을 처음 고르면 대리인이 먼저 말을 건다 |
 | `answer` | `stage`, `key`, 그리고 `values[]` · `none: true` · `custom` 중 하나 | 질문지 답변 |
-| `chat` | `stage`, `text`(300자까지) | 대리인에게 말하고 답을 받는다 |
+| `chat` | `stage`, `text`(300자까지) | 대리인에게 말한다. 답이 돌아오면 두 발언이 함께 저장된다 |
 | `more` | `stage` | 조건을 확인하다가 대화로 돌아간다 |
-| `summarize` | `stage` | 답변과 대화를 조건 목록으로 정리한다 |
+| `summarize` | `stage` | 내 답변과 대화에서 모순을 확인한다. 모순이 없으면 조건을 정리하고, 모순이 있으면 관련 질문과 사유를 돌려준다 |
+| `resolveInput` | `stage`, `conflictId`, `key`와 `values[]`·`customs[]` 또는 `none: true`. 대화로 답할 때는 `key` 대신 `text`(300자까지) | 지목된 질문 하나의 답을 바꾸거나 안내된 쟁점에 다시 답한다. 이후 `summarize`를 보낸다 |
 | `level` | `stage`, `condId`, `level`(`must`, `flex`) | 조건마다 꼭 지켜요 / 양보 가능해요를 고른다 |
-| `submit` | `stage` | 조건을 보낸다 |
+| `submit` | `stage` | 검토가 끝나고 중요도를 고른 조건을 보낸다 |
 | `close` | – | 방장이 입장을 마감한다. 이때 모드가 정해진다 |
 | `persona` | `intensity`, `tone`(0~10), `style`(30자까지) | 파이터 모드의 대리인 설정 |
 | `preview` | `intensity`, `tone`, `style` | 설정대로 쓴 발언 한 줄. `data.text`로 돌려준다 |
@@ -99,6 +102,7 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 | 401 | `auth` | 열쇠가 없거나 맞지 않음. 화면은 입장 화면으로 돌아간다 |
 | 403 | `wrong_password`, `closed`, `host_only`, `origin` | 비밀번호 불일치, 마감된 방, 방장만 할 수 있는 행동, 다른 출처의 요청 |
 | 404 | `no_room`, `not_found` | 없는 방, 없는 주소 |
+| 409 | `input_conflict`, `input_changed` | 모순이 남아 있거나 요청을 처리하는 동안 개인 답변 또는 수정할 질문이 바뀜 |
 | 413 | `too_large` | 본문 크기 초과 |
 | 429 | `room_limit` | 저장해 둘 수 있는 방의 수를 넘음 |
 | 502 | `ai`, `places` | 요청을 처리하던 중 AI 또는 장소 API가 답하지 못함 |

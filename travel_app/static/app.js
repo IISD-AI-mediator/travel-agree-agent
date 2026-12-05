@@ -334,9 +334,9 @@ function MethodSelect({ view, onPick, frame }) {
     <//>`;
 }
 
-function Quick({ view, act, frame, onBack, onDone, fromEnd }) {
+function Quick({ view, act, frame, onBack, onDone, fromEnd, correction, onResolve }) {
   const { cur } = view;
-  const qs = cur.questions;
+  const qs = correction ? cur.questions.filter((question) => question.key === correction.key) : cur.questions;
   const firstOpen = qs.findIndex((q) => !cur.my.answers[q.key]);
   const [i, setI] = useState(firstOpen < 0 ? (fromEnd ? qs.length - 1 : 0) : firstOpen);
   const q = qs[Math.min(i, qs.length - 1)];
@@ -345,58 +345,88 @@ function Quick({ view, act, frame, onBack, onDone, fromEnd }) {
   const [none, setNone] = useState(!!a?.none);
   const [other, setOther] = useState(false);
   const [text, setText] = useState('');
+  const [editedCustoms, setEditedCustoms] = useState(a?.customs || []);
+  const [saving, setSaving] = useState(false);
+  const heading = useRef(null);
   useEffect(() => {
     const cur2 = view.cur.my.answers[q.key];
     setSel(cur2?.values || []); setNone(!!cur2?.none); setOther(false); setText('');
   }, [q.key]);
+  useEffect(() => { if (correction) heading.current?.focus(); }, [q.key]);
   const next = () => (i + 1 < qs.length ? setI(i + 1) : onDone());
   const send = async (body) => { if (await act('answer', { stage: cur.key, key: q.key, ...body })) next(); };
   const tap = (v) => {
-    if (!q.multi) return send({ values: [v] });
+    if (!q.multi && !correction) return send({ values: [v] });
     setNone(false);
-    setSel(sel.includes(v) ? sel.filter((x) => x !== v) : [...sel, v]);
+    setSel(q.multi ? (sel.includes(v) ? sel.filter((x) => x !== v) : [...sel, v]) : [v]);
+    if (correction && !q.multi) setEditedCustoms([]);
     return null;
   };
-  const tapNone = () => (q.multi ? (setNone(true), setSel([])) : send({ none: true }));
-  const customs = a?.customs || [];
+  const tapNone = () => {
+    if (!correction && !q.multi) return send({ none: true });
+    setNone(true); setSel([]);
+    if (correction) setEditedCustoms([]);
+  };
+  const customs = correction ? editedCustoms : a?.customs || [];
+  const addCustom = () => {
+    const custom = text.trim();
+    if (!custom) return;
+    if (!correction) return send({ custom });
+    setNone(false);
+    if (!q.multi) setSel([]);
+    setEditedCustoms(q.multi ? [...new Set([...customs, custom])] : [custom]);
+    setOther(false); setText('');
+  };
+  const saveCorrection = async () => {
+    setSaving(true);
+    try { await onResolve({ key: q.key, values: sel, customs, none }); } finally { setSaving(false); }
+  };
   return html`
     <${Frame} ...${frame} back=${() => (i > 0 ? setI(i - 1) : onBack())}
-      footer=${q.multi && html`<button class="btn" disabled=${!none && !sel.length && !customs.length} onClick=${() => (none ? send({ none: true }) : sel.length ? send({ values: sel }) : next())}>다음</button>`}>
-      <div class="kicker">내 Agent · 질문 ${i + 1}</div>
-      <h1>${q.q}</h1>
+      footer=${correction
+        ? html`<button class="btn" disabled=${saving || (!none && !sel.length && !customs.length)} onClick=${saveCorrection}>수정한 답 확인</button>`
+        : q.multi && html`<button class="btn" disabled=${!none && !sel.length && !customs.length} onClick=${() => (none ? send({ none: true }) : sel.length ? send({ values: sel }) : next())}>다음</button>`}>
+      <div class="kicker">${correction ? '내 Agent · 답변 다시 선택' : `내 Agent · 질문 ${i + 1}`}</div>
+      <h1 ref=${heading} tabindex=${correction ? '-1' : undefined} aria-describedby=${correction ? 'input-conflict-reason' : undefined}>${q.q}</h1>
+      ${correction && html`<p id="input-conflict-reason" class="sub" role="status">${correction.reason}</p>`}
       ${q.hint && html`<p class="sub">${q.hint}</p>`}
       ${q.multi && html`<p class="sub">여러 개를 골라도 돼요.</p>`}
       <div class="chips">
-        ${q.options.map((o) => html`<button class=${`chip${sel.includes(o) && !none ? ' on' : ''}`} onClick=${() => tap(o)}>${o}</button>`)}
-        <button class=${`chip${none ? ' on' : ''}`} onClick=${tapNone}>${q.none}</button>
+        ${q.options.map((o) => html`<button class=${`chip${sel.includes(o) && !none ? ' on' : ''}`} aria-pressed=${sel.includes(o) && !none} onClick=${() => tap(o)}>${o}</button>`)}
+        <button class=${`chip${none ? ' on' : ''}`} aria-pressed=${none} onClick=${tapNone}>${q.none}</button>
       </div>
-      ${customs.length > 0 && html`<p class="note">직접 입력: ${customs.join(', ')}</p>`}
+      ${customs.length > 0 && (correction
+        ? html`<div class="chips">${customs.map((value) => html`<button class="chip on" aria-label=${`${value} 삭제`}
+            onClick=${() => setEditedCustoms(customs.filter((item) => item !== value))}>${value} ×</button>`)}</div>`
+        : html`<p class="note">직접 입력: ${customs.join(', ')}</p>`)}
       <div class="other">
         ${other
           ? html`
             <div class="row">
-              <input class="field" placeholder=${q.other} value=${text} maxlength="40" autofocus onInput=${(e) => setText(e.target.value)}
-                onKeyDown=${(e) => e.key === 'Enter' && text.trim() && send({ custom: text })} />
-              <button class="btn auto" style="width:76px" disabled=${!text.trim()} onClick=${() => send({ custom: text })}>확인</button>
+              <input class="field" placeholder=${q.other} aria-label=${q.other} value=${text} maxlength="40" autofocus onInput=${(e) => setText(e.target.value)}
+                onKeyDown=${(e) => e.key === 'Enter' && !e.isComposing && addCustom()} />
+              <button class="btn auto" style="width:76px" disabled=${!text.trim()} onClick=${addCustom}>확인</button>
             </div>`
           : html`<button class="link" style="color:var(--ink);font-weight:500" onClick=${() => setOther(true)}>${q.other}</button>`}
       </div>
     <//>`;
 }
 
-function Composer({ placeholder, onSend, disabled, hint }) {
+function Composer({ placeholder, onSend, disabled, hint, retainOnFailure, describedBy }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const go = async () => {
     const t = text.trim();
     if (!t || busy || disabled) return;
     setBusy(true); setText('');
-    try { await onSend(t); } finally { setBusy(false); }
+    try {
+      if (await onSend(t) === false && retainOnFailure) setText((current) => current || t);
+    } finally { setBusy(false); }
   };
   return html`
     ${hint}
     <div class="composer">
-      <input class="field" placeholder=${placeholder} value=${text} maxlength="200" disabled=${disabled}
+      <input class="field" placeholder=${placeholder} aria-label=${placeholder} aria-describedby=${describedBy} value=${text} maxlength="200" disabled=${disabled}
         onInput=${(e) => setText(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && !e.isComposing && go()} />
       <button class="send" aria-label="보내기" disabled=${!text.trim() || busy || disabled} onClick=${go}></button>
     </div>`;
@@ -412,10 +442,10 @@ function Chat({ view, act, frame, onBack, onDone }) {
   const { cur } = view;
   const [wait, setWait] = useState(false);
   const ref = useStickBottom(`${cur.my.chat.length}${wait}${cur.my.chatDone}`);
-  const send = async (text) => { setWait(true); try { await act('chat', { stage: cur.key, text }); } finally { setWait(false); } };
+  const send = async (text) => { setWait(true); try { return await act('chat', { stage: cur.key, text }); } finally { setWait(false); } };
   return html`
     <${Frame} ...${frame} back=${onBack} bodyRef=${ref}
-      footer=${html`<${Composer} placeholder="답변 입력" onSend=${send} />`}>
+      footer=${html`<${Composer} placeholder="답변 입력" onSend=${send} retainOnFailure />`}>
       <div class="agent-h">내 Agent</div>
       <div class="lock">이 대화는 나와 Agent만 볼 수 있어요.</div>
       <div class="chat">
@@ -494,6 +524,44 @@ function Confirm({ view, act, frame, onBack, onMore }) {
     <//>`;
 }
 
+function CorrectInput({ view, act, frame, onDone }) {
+  const { cur } = view;
+  const issue = cur.my.inputConflict;
+  const questions = cur.questions.filter((q) => issue.questionKeys.includes(q.key));
+  const initial = questions.length === 1 && !issue.canChat ? questions[0].key : null;
+  const [questionKey, setQuestionKey] = useState(initial);
+  const [chat, setChat] = useState(!questions.length && issue.canChat);
+  const heading = useRef(null);
+  useEffect(() => { if (!questionKey) heading.current?.focus(); }, [questionKey, chat, issue.pending]);
+
+  const resolve = async (answer) => {
+    const saved = await act('resolveInput', { stage: cur.key, conflictId: issue.id, ...answer });
+    if (!saved) return false;
+    await onDone();
+    return true;
+  };
+  if (issue.pending) {
+    return html`<${Frame} ...${frame}>
+      <h1 ref=${heading} tabindex="-1">수정한 답을 확인해 주세요</h1>
+      <p class="sub" role="status">수정한 답이 저장됐어요.</p>
+      <button class="btn" onClick=${onDone}>다시 확인</button>
+    <//>`;
+  }
+  if (questionKey) {
+    return html`<${Quick} key=${questionKey} view=${view} act=${act} frame=${frame}
+      correction=${{ key: questionKey, reason: issue.reason }} onResolve=${resolve}
+      onBack=${() => setQuestionKey(null)} />`;
+  }
+  return html`<${Frame} ...${frame} back=${chat && questions.length ? () => setChat(false) : undefined}
+    footer=${chat && html`<${Composer} placeholder="이 질문에 답하기" onSend=${(text) => resolve({ text })}
+      retainOnFailure describedBy="input-conflict-reason" />`}>
+    <h1 ref=${heading} tabindex="-1" aria-describedby="input-conflict-reason">${chat ? issue.question : '어떤 답을 바꿀까요?'}</h1>
+    <p id="input-conflict-reason" class="sub" role="status">${issue.reason}</p>
+    ${!chat && questions.map((q) => html`<button class="opt" key=${q.key} onClick=${() => setQuestionKey(q.key)}><b>${q.q}</b></button>`)}
+    ${!chat && issue.canChat && html`<button class="opt" onClick=${() => setChat(true)}><b>${issue.question}</b></button>`}
+  <//>`;
+}
+
 function InputFlow({ view, act, frame }) {
   const { cur } = view;
   const my = cur.my;
@@ -512,6 +580,7 @@ function InputFlow({ view, act, frame }) {
     </div><//>`;
   }
   if (busy) return html`<${Frame} ...${frame}><div class="center"><div class="spin"></div><p class="sub">Agent가 조건을 정리하고 있어요.</p></div><//>`;
+  if (my.inputConflict) return html`<${CorrectInput} key=${my.inputConflict.id} view=${view} act=${act} frame=${frame} onDone=${done} />`;
   if (s === 'confirm') {
     return html`<${Confirm} view=${view} act=${act} frame=${frame} onMore=${more}
       onBack=${() => { setFromEnd(true); setStep(my.chat.length ? 'chat' : 'quick'); }} />`;

@@ -30,7 +30,10 @@ CONDITIONS_SCHEMA = obj({"conditions": arr(obj({
     "label": STR, "type": one_of("limit", "want", "avoid"),
     "limit_name": STR, "limit_value": NUM_OR_NULL, "limit_unit": STR, "limit_dir": one_of("max", "min", "none"),
     "limit_strict": BOOL,
-    "hint": one_of("must", "flex", "none"), "from": INT}))})
+    "hint": one_of("must", "flex", "none"), "from": INT})),
+    "conflicts": arr(obj({"answer_indexes": arr(INT), "chat_indexes": arr(INT),
+                          "reason": STR, "question": STR})),
+    "superseded_answers": arr(INT)})
 DESTINATIONS_SCHEMA = obj({"destinations": arr(obj({"name": STR, "query": STR}))})
 QUERIES_SCHEMA = obj({"queries": arr(STR)})
 VERIFY_SCHEMA = obj({"rows": arr(obj({"cand": INT, "checks": arr(obj({
@@ -100,7 +103,8 @@ class Agents:
         schema = obj({"action": one_of(*case["allowed_actions"]),
                       "candidate_ids": arr(one_of(*eligible) if eligible else STR), "rationale": STR,
                       "turns": arr(obj({"participant": STR, "instruction": STR})),
-                      "evidence": arr(obj({"candidate": STR, "condition": STR}))})
+                      "evidence": arr(obj({"candidate": STR, "condition": STR})),
+                      "searches": arr(obj({"name": STR, "query": STR}))})
         out = self.model.generate(
             "judge", system=prompts.judge_prompt(),
             messages=[{"role": "user", "content": dumps(case)}], schema=schema,
@@ -148,24 +152,63 @@ class Agents:
     # ---------- 대리인 Agent: 조건 정리 ----------
 
     def extract_conditions(self, *, name, stage, context, recap, chat):
-        """질문지 답변과 대화를 조건 목록으로 정리한다.
-
-        recap: 질문지에서 고른 답을 하나씩 [{q, a}]. "상관없어요"로 답한 질문은 들어 있지 않다
-        반환 [{label, type: 'limit'|'want'|'avoid', limit: {name, value, unit, dir}|None, hint: 'must'|'flex'|None,
-               from: 답 번호(대화에서 나온 조건은 -1)}]
-        """
+        """현재 입력에서 모순 한 건을 찾거나 제출할 조건을 정리한다."""
         parts = []
         if recap:
-            parts.append("질문지 답변:\n" + "\n".join(f'{i}. {r["q"]} → {r["a"]}' for i, r in enumerate(recap)))
+            parts.append("질문지 답변(answer_indexes):\n" + "\n".join(
+                f'{i}. {r["q"]} → {r["a"]}' for i, r in enumerate(recap)))
         if chat:
-            parts.append("대화:\n" + "\n".join(
-                f'{"Agent" if m["role"] == "agent" else "사용자"}: {m["text"]}' for m in chat))
+            parts.append("대화(chat_indexes):\n" + "\n".join(
+                f'{i}. {"Agent" if m["role"] == "agent" else "사용자"}: {m["text"]}' for i, m in enumerate(chat)))
+        # 대화에서 다시 답한 사람이 실제로 수정할 수 있었던 질문지 답만 건너뛸 수 있다.
+        corrections = []
+        for i, message in enumerate(chat):
+            scope = message.get("clarification")
+            if message["role"] != "user" or not scope:
+                continue
+            scoped_answers = [(a["key"], a["a"]) for a in scope["answers"]]
+            corrections.append({"reply_index": i, "question": scope["question"],
+                                "chat_indexes": scope["chat_indexes"],
+                                "answer_indexes": [index for index, answer in enumerate(recap)
+                                                   if (answer["key"], answer["a"]) in scoped_answers]})
+        if corrections:
+            parts.append("모순에 대한 사용자 재답변의 범위:\n" + dumps(corrections))
+        answer_indexes = set(range(len(recap)))
+        chat_indexes = {i for i, message in enumerate(chat) if message["role"] == "user" and message["text"].strip()}
+        correctable = {i for correction in corrections for i in correction["answer_indexes"]}
+
+        def indexes(values, allowed):
+            return (isinstance(values, list) and all(type(i) is int and i in allowed for i in values)
+                    and len(set(values)) == len(values))
+
+        def valid(out):
+            if not isinstance(out, dict):
+                return False
+            conflicts = out.get("conflicts", [])
+            if (not isinstance(out.get("conditions"), list) or not isinstance(conflicts, list) or len(conflicts) > 1
+                    or not indexes(out.get("superseded_answers", []), correctable)):
+                return False
+            if not conflicts:
+                return True
+            issue = conflicts[0]
+            return (isinstance(issue, dict) and indexes(issue.get("answer_indexes"), answer_indexes)
+                    and indexes(issue.get("chat_indexes"), chat_indexes)
+                    and bool(issue["answer_indexes"] or issue["chat_indexes"])
+                    and isinstance(issue.get("reason"), str) and 1 <= len(issue["reason"].strip()) <= 400
+                    and isinstance(issue.get("question"), str) and 1 <= len(issue["question"].strip()) <= 300)
+
         out = self.model.generate(
             "extractConditions", system=prompts.extract_conditions_prompt(name, stage, context),
             messages=[{"role": "user", "content": "\n\n".join(parts) or "(답변 없음)"}],
             schema=CONDITIONS_SCHEMA, max_tokens=6000, timeout=60,
-            payload={"name": name, "stage": stage, "recap": recap, "chat": chat},
-            check=lambda o: isinstance(o.get("conditions"), list))
+            payload={"name": name, "stage": stage, "recap": recap, "chat": chat, "corrections": corrections},
+            check=valid)
+        if not valid(out):
+            raise ModelError("개인 Agent가 답변을 제대로 확인하지 못했어요. 다시 시도해 주세요.", "bad_output")
+        if out.get("conflicts"):
+            issue = out["conflicts"][0]
+            return {"conflict": {**issue, "reason": issue["reason"].strip(), "question": issue["question"].strip()}}
+        superseded = set(out.get("superseded_answers", []))
         found = []
         for c in _items(out, "conditions")[:12]:
             value = c.get("limit_value")
@@ -184,7 +227,7 @@ class Agents:
                 cond["limit"]["strict"] = True
             if cond["limit"] or cond["label"]:
                 found.append(cond)
-        return found
+        return {"conditions": found, "superseded": superseded}
 
     # ---------- 후보 탐색 Agent ----------
 

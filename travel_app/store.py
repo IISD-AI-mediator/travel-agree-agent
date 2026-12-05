@@ -215,6 +215,8 @@ def refight(room, sk, head):
     room["revision"] += 1
     stage = room["stages"][sk]
     stage["judge"], stage["judgePending"] = None, False
+    if (stage.get("compromiseSearch") or {}).get("status") == "pending":
+        stage["compromiseSearch"] = None
     fight = stage["fight"]
     fight["epoch"] += 1
     fight["queue"], fight["draft"] = [], None
@@ -271,6 +273,8 @@ def step_of(room):
     if not stage["questions"]:
         return "design_questions"
     if stage.get("judgePending"):
+        if stage["phase"] == "fight" and (stage.get("compromiseSearch") or {}).get("status") == "pending":
+            return "find_compromise"
         return "supervisor"
     if stage["phase"] == "search":
         if stage["pool"]:
