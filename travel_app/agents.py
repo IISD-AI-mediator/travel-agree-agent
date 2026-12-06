@@ -101,7 +101,8 @@ class Agents:
 
         eligible = [cand["id"] for cand in case["candidates"] if cand["eligible"]]
         schema = obj({"action": one_of(*case["allowed_actions"]),
-                      "candidate_ids": arr(one_of(*eligible) if eligible else STR), "rationale": STR,
+                      "candidate_ids": arr(one_of(*eligible) if eligible else STR),
+                      "rationale": obj({"summary": STR, "reasons": arr(STR), "checks": arr(STR)}),
                       "turns": arr(obj({"participant": STR, "instruction": STR})),
                       "evidence": arr(obj({"candidate": STR, "condition": STR})),
                       "searches": arr(obj({"name": STR, "query": STR}))})

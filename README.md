@@ -107,6 +107,7 @@ travel_app/
   runner.py     실행기: 때가 된 방을 꺼내 그래프를 돌린다
   agents.py     AI Agent들의 입출력 형식. 필수조건 검증은 후보를 나눠 LangGraph Send로 동시에 묻는다
   supervisor.py AI 판사 입력 구성과 후보·행동·근거 검증
+  presentation.py 닉네임 표시와 판사 설명(결론·핵심 이유·확인할 점), 이전 판결 표시 호환
   prompts.py    Agent 지시문
   models.py     Claude · OpenAI · Gemini 연결 (한 인터페이스), ModelError
   places.py     Claude 웹 검색으로 장소 조회 및 출처 정리

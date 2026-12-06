@@ -805,6 +805,38 @@ function Pick({ view, act, frame }) {
     <//>`;
 }
 
+/** 대화와 결과에서 같은 순서로 표시: 결론 → 이유 → 확인할 점. 문자열은 HTML로 해석하지 않는다. */
+function JudgeExplanation({ explanation, evidence = [], chat = false }) {
+  if (!explanation) return null;
+  return html`
+    <section class=${`judge-card${chat ? ' judge-chat' : ''}`} aria-label="AI 판사의 판단">
+      <div class="judge-label">AI 판사 · 결론</div>
+      <p class="judge-summary">${explanation.summary}</p>
+      ${explanation.reasons?.length > 0 && html`
+        <div class="judge-section">
+          <h3>핵심 이유</h3>
+          <ul>${explanation.reasons.map((reason, i) => html`<li key=${i}>${reason}</li>`)}</ul>
+        </div>`}
+      ${explanation.checks?.length > 0 && html`
+        <div class="judge-section judge-checks">
+          <h3>확인할 점</h3>
+          <ul>${explanation.checks.map((check, i) => html`<li key=${i}>${check}</li>`)}</ul>
+        </div>`}
+      ${explanation.details?.length > 0 && html`
+        <details class="judge-details">
+          <summary>전체 설명 보기</summary>
+          ${explanation.details.map((paragraph, i) => html`<p key=${i}>${paragraph}</p>`)}
+        </details>`}
+      ${evidence.length > 0 && html`
+        <details class="judge-details">
+          <summary>검증 근거 ${evidence.length}개 보기</summary>
+          <div class="judge-evidence">${evidence.map((e, i) => html`
+            <div key=${i}><b>${e.candidate} · ${e.condition}</b><span>${CHECK[e.status]?.[0] || '미확인'}${e.basis ? ` — ${e.basis}` : ''}</span></div>`)}
+          </div>
+        </details>`}
+    </section>`;
+}
+
 const HOW = {
   rank: null,
   fight: (r) => r.judge ? r.judge.rationale : `꼭 지켜요 조건을 위반하지 않았고, 조건 일치도가 가장 높아요${r.score ? ` (${r.score.s}/${r.score.t})` : ''}.`,
@@ -829,7 +861,9 @@ function Result({ view, act, frame }) {
       <${Frame} ...${frame} overlay=${overlay} footer=${footer}>
         <div class="kicker">${r.label} · 파이터 모드</div>
         <h1>AI 판사 추천 ${r.recommendations.length}곳</h1>
-        ${why && html`<p class="sub">${why}</p>`}
+        ${r.judge?.explanation
+          ? html`<${JudgeExplanation} explanation=${r.judge.explanation} evidence=${r.judge.evidence} />`
+          : why && html`<p class="sub">${why}</p>`}
         ${r.next && html`<div class="banner"><b>${josa(r.cand.name, '으로/로')} ${josa(r.next, '을/를')} 정해요</b><span>판사의 1순위를 기준으로 다음 단계를 진행해요.</span></div>`}
         ${r.recommendations.map((item, i) => html`
           <div class="rank" key=${item.cand.id}>
@@ -872,11 +906,9 @@ function Result({ view, act, frame }) {
       <${Facts} cand=${r.cand} />
       <div class="hr"></div>
       <div class="sec">${r.how === 'fight' && r.judge ? 'AI 판사의 판단' : r.how === 'fight' ? '결론 이유' : '정한 방법'}</div>
-      <p style="font-size:14.5px">${why}</p>
-      ${r.how === 'fight' && r.judge?.evidence?.length > 0 && html`
-        <div class="judge-evidence">${r.judge.evidence.map((e) => html`
-          <div><b>${e.candidate} · ${e.condition}</b><span>${({ ok: '충족', violate: '위반', unknown: '미확인' })[e.status]}${e.basis ? ` — ${e.basis}` : ''}</span></div>`)}
-        </div>`}
+      ${r.how === 'fight' && r.judge?.explanation
+        ? html`<${JudgeExplanation} explanation=${r.judge.explanation} evidence=${r.judge.evidence} />`
+        : html`<p style="font-size:14.5px">${why}</p>`}
       ${unknown}
     <//>`;
 }
@@ -1029,7 +1061,8 @@ function Fight({ view, act, frame, f, phase, done, onConclude }) {
             return html`<div class="priv" key=${`p${it.priv.after}:${it.priv.mine}`}><div class="cap"><span class="lock" style="margin:0">나에게만 보여요</span></div><div class="q">나: ${it.priv.mine}</div><div class="a">내 대리인: ${it.priv.reply}</div></div>`;
           }
           const m = it.m;
-          if (m.who === 'coord') return html`<div class=${`sys ${m.kind}`} key=${`m${m.id}`}>${m.kind === 'judge' ? 'AI 판사 · ' : m.kind === 'coord' ? '조율 Agent · ' : ''}${m.text}</div>`;
+          if (m.who === 'coord' && m.kind === 'judge') return html`<${JudgeExplanation} key=${`m${m.id}`} explanation=${m.explanation || { summary: m.text }} chat=${true} />`;
+          if (m.who === 'coord') return html`<div class=${`sys ${m.kind}`} key=${`m${m.id}`}>${m.kind === 'coord' ? '조율 Agent · ' : ''}${m.text}</div>`;
           return html`
             <div class=${`fmsg${m.mine ? ' me' : ''}`} key=${`m${m.id}`}>
               <span class="av">${m.name.slice(0, 1)}</span>

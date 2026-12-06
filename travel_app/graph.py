@@ -377,8 +377,9 @@ class Workflow:
             else:
                 score = decisions.score(stage["matrix"], room["cands"][ids[0]], conds_of(room, sk))
                 pending = {"type": "result", "id": ids[0], "score": score, "judged": True}
-                heading = f'후보 {len(ids)}곳 중 1순위는 {room["cands"][ids[0]]["name"]}입니다. '
+                heading = "" if checked.get("explanation") else f'후보 {len(ids)}곳 중 1순위는 {room["cands"][ids[0]]["name"]}입니다. '
             fight["queue"] = [{"who": "coord", "kind": "judge", "text": heading + checked["rationale"],
+                               **({"explanation": checked["explanation"]} if checked.get("explanation") else {}),
                                "effect": {"pending": pending}}]
             room["next_at"] = 0
         return apply
