@@ -204,6 +204,13 @@ input.field:focus { outline: none; border-color: var(--ink); }
 .sheet .rw b { font-size: 14px; flex: none; }
 .mini { display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
 .mini b { font-size: 13px; }
+.mini .cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mini .links { flex: none; display: flex; gap: 12px; margin-left: 12px; }
+
+/* QR 코드: 카메라가 읽도록 항상 흰 바탕에 검정으로 그린다 */
+.qrbox { margin-top: 12px; padding: 16px; border: 1px solid var(--field); border-radius: 12px; background: #fff; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+.qrbox p { color: var(--mute); font-size: 13px; }
+.qr { display: block; width: 100%; max-width: 184px; height: auto; }
 .choice { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; border: 1px solid var(--field); border-radius: 8px; padding: 12px; margin-top: 8px; text-align: left; font-size: 14px; }
 .choice.on { background: var(--chip); border-color: var(--ink); }
 .choice .l { font-weight: 700; font-size: 13px; flex: none; }
@@ -222,7 +229,16 @@ input.field:focus { outline: none; border-color: var(--ink); }
 .cal .dow { font-size: 12.5px; color: var(--ink-2); padding: 6px 0; }
 .cal button { height: 40px; width: 40px; margin: 0 auto; border-radius: 50%; font-weight: 500; font-variant-numeric: tabular-nums; }
 .cal button:disabled { color: #a9a9a9; font-weight: 400; }
-.cal button.on { background: var(--ink); color: #fff; font-weight: 700; }
+.cal .c.on button { background: var(--ink); color: #fff; font-weight: 700; }
+/* 여행 날짜: 가는 날부터 마지막 날까지 회색 띠로 잇는다 */
+.cal .c.in { background: var(--chip); }
+.cal .c.from { background: linear-gradient(to right, transparent 50%, var(--chip) 50%); }
+.cal .c.to { background: linear-gradient(to left, transparent 50%, var(--chip) 50%); }
+.cal-t .range { min-width: 0; }
+.cal-t .range span { display: inline-block; white-space: nowrap; }
+.cal-t .hint { color: var(--mute); font-weight: 500; }
+.cal-t .len { flex: none; margin-left: 12px; color: var(--ink-2); font-weight: 500; }
+.cal-t:has(.range) { min-height: 61px; }
 .cal-t { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 14px; font-weight: 700; font-size: 14px; }
 .cal-t select { height: 46px; padding: 0 12px; border: 1px solid var(--field); border-radius: var(--r); background: #fff; font-weight: 500; font-size: 16px; }
 

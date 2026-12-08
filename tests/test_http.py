@@ -96,8 +96,12 @@ class HttpTests(FlowCase, unittest.TestCase):
         self.assertEqual(self.client.get("/r/a-b").status_code, 404)
         with self.client.get("/static/vendor/htm-preact.js") as bundle:
             self.assertEqual(bundle.status_code, 200)
+        with self.client.get("/static/vendor/qrcode.js") as qr:
+            self.assertEqual(qr.status_code, 200)
         with self.client.get("/static/app.js") as script:
-            self.assertIn("./vendor/htm-preact.js", script.get_data(as_text=True))
+            source = script.get_data(as_text=True)
+            self.assertIn("./vendor/htm-preact.js", source)
+            self.assertIn("./vendor/qrcode.js", source)
         self.assertEqual(self.client.get("/healthz").get_json()["status"], "ok")
         self.assertEqual(self.client.post("/").status_code, 405)
 

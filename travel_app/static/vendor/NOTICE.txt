@@ -2,3 +2,8 @@ htm-preact.js
   htm 3.1.1의 preact/standalone.module.js를 그대로 옮긴 파일입니다 (빌드 없이 Preact + htm을 쓰기 위한 묶음).
   htm    — Apache License 2.0  https://github.com/developit/htm
   Preact — MIT License         https://github.com/preactjs/preact
+
+qrcode.js
+  qrcode-generator 2.0.4의 dist/qrcode.mjs를 그대로 옮긴 파일입니다 (초대 링크와 공유 링크의 QR 코드를 브라우저 안에서 만든다).
+  qrcode-generator — MIT License  https://github.com/kazuhikoarase/qrcode-generator
+  'QR Code'는 DENSO WAVE INCORPORATED의 등록 상표입니다.

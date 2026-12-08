@@ -7,6 +7,7 @@
 """
 
 import math
+from datetime import date, timedelta
 
 STAGES = ("dest", "stay", "food")
 STAGE_LABEL = {"dest": "여행지", "stay": "숙소", "food": "음식점"}
@@ -152,5 +153,9 @@ def fmt_day(day):
 
 
 def trip_text(trip):
-    """여행 날짜 {checkIn, nights} → '12월 5일부터 1박'"""
-    return f'{fmt_day(trip["checkIn"])}부터 {trip["nights"]}박' if trip else None
+    """여행 날짜 {checkIn, nights} → '12월 5일 – 12월 6일 · 1박 2일' (가는 날 – 마지막 날)"""
+    if not trip:
+        return None
+    nights = trip["nights"]
+    last = (date.fromisoformat(trip["checkIn"]) + timedelta(days=nights)).isoformat()
+    return f'{fmt_day(trip["checkIn"])} – {fmt_day(last)} · {nights}박 {nights + 1}일'

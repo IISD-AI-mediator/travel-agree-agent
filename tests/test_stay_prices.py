@@ -4,7 +4,7 @@ import json
 import unittest
 
 from fixtures import FlowCase, geo_fetch, soon
-from travel_app.domain import Problem
+from travel_app.domain import Problem, fmt_day, trip_text
 from travel_app.geo import Geo, in_area
 from travel_app.hotels import Hotels, add_days
 
@@ -28,7 +28,9 @@ class StayPriceTests(FlowCase, unittest.TestCase):
             ctx.actions.create_room({"title": "여행", "trip": {"checkIn": "2030-02-31", "nights": 1}})
         check_in = soon()
         room, (a, b) = ctx.setup(TWO, {"checkIn": check_in, "nights": 2})
-        self.assertRegex(ctx.view(room, a)["room"]["trip"], "부터 2박$")
+        self.assertEqual(ctx.view(room, a)["room"]["trip"],
+                         f"{fmt_day(check_in)} – {fmt_day(add_days(check_in, 2))} · 2박 3일", "가는 날 – 마지막 날 · 몇 박 며칠")
+        self.assertEqual(trip_text({"checkIn": "2026-12-28", "nights": 7}), "12월 28일 – 1월 4일 · 7박 8일", "달과 해를 넘겨도 맞다")
         ctx.act(room, a, "close")
         for part in (a, b):
             ctx.answer(room, part, "dest", "want:바다")

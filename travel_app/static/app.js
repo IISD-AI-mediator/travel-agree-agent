@@ -1,7 +1,8 @@
 // 여행 의견 조율 Agent — 화면
 // 서버가 보내 주는 "내 화면 상태(view)"를 그대로 그린다. 빌드 과정 없이 Preact + htm으로 동작한다.
 
-import { html, render, useState, useEffect, useRef } from './vendor/htm-preact.js';
+import { html, render, useState, useEffect, useRef, useMemo } from './vendor/htm-preact.js';
+import qrcode from './vendor/qrcode.js';
 
 /* ---------- 공통 ---------- */
 
@@ -45,6 +46,35 @@ async function copy(text, toast) {
     try { document.execCommand('copy'); toast('복사했어요'); } catch { toast('복사하지 못했어요. 직접 선택해 복사해 주세요.'); }
     el.remove();
   }
+}
+
+/** 링크를 QR 코드의 검은 칸 경로로 바꾼다. 브라우저 안에서 만들며 링크를 밖으로 보내지 않는다. */
+function qrPath(text) {
+  const qr = qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+  const n = qr.getModuleCount();
+  const quiet = 4; // 둘레 여백(칸 수): 이보다 좁으면 카메라가 잘 읽지 못한다
+  let d = '';
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (!qr.isDark(r, c)) continue;
+      let run = 1;
+      while (c + run < n && qr.isDark(r, c + run)) run++;
+      d += `M${c + quiet} ${r + quiet}h${run}v1h-${run}z`;
+      c += run - 1;
+    }
+  }
+  return { size: n + quiet * 2, d };
+}
+
+function QR({ text, label }) {
+  const { size, d } = useMemo(() => qrPath(text), [text]);
+  return html`
+    <svg class="qr" viewBox=${`0 0 ${size} ${size}`} role="img" aria-label=${label} shape-rendering="crispEdges">
+      <rect width=${size} height=${size} fill="#fff" />
+      <path d=${d} fill="#000" />
+    </svg>`;
 }
 
 /* ---------- 틀 ---------- */
@@ -151,22 +181,45 @@ function HelpSheet({ onClose }) {
 
 /* ---------- 01 방 만들기 ---------- */
 
+const MAX_NIGHTS = 14; // 서버가 받는 가장 긴 숙박
+
 function DateSheet({ value, onApply, onClose, trip }) {
   const now = new Date();
-  const init = value?.date || new Date(now.getFullYear(), now.getMonth(), now.getDate() + (trip ? 14 : 3));
-  const [ym, setYm] = useState([init.getFullYear(), init.getMonth()]);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const plus = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  const between = (a, b) => Math.round((b - a) / 864e5);
+  // 목표 시간은 날짜 하나, 여행 날짜는 가는 날(day)과 마지막 날(end)을 차례로 누른다
+  const init = value?.date || (trip ? null : plus(today, 3));
+  const [ym, setYm] = useState(() => { const d = init || today; return [d.getFullYear(), d.getMonth()]; });
   const [day, setDay] = useState(init);
+  const [end, setEnd] = useState(trip && value ? plus(value.date, value.nights) : null);
   const [hour, setHour] = useState(value?.hour ?? 18);
-  const [nights, setNights] = useState(value?.nights ?? 1);
+  const [tooLong, setTooLong] = useState(false);
   const first = new Date(ym[0], ym[1], 1);
   const days = new Date(ym[0], ym[1] + 1, 0).getDate();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const cells = [...Array(first.getDay()).fill(null), ...Array.from({ length: days }, (_, i) => new Date(ym[0], ym[1], i + 1))];
   const same = (a, b) => a && b && a.getTime() === b.getTime();
   const move = (d) => { const n = new Date(ym[0], ym[1] + d, 1); setYm([n.getFullYear(), n.getMonth()]); };
   const hh = `${String(hour).padStart(2, '0')}:00`;
-  const dayText = `${day.getMonth() + 1}월 ${day.getDate()}일`;
-  const ymd = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+  const DOW = ['일', '월', '화', '수', '목', '금', '토'];
+  const md = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  const withDow = (d) => `${md(d)} (${DOW[d.getDay()]})`;
+  const nights = day && end ? between(day, end) : 0;
+  const pick = (d) => {
+    if (!trip) return setDay(d);
+    setTooLong(false);
+    // 처음 누르거나, 이미 다 골랐거나, 가는 날보다 앞을 누르면 가는 날부터 다시 고른다
+    if (!day || end || d <= day) { setDay(d); setEnd(null); return; }
+    if (between(day, d) > MAX_NIGHTS) return setTooLong(true);
+    setEnd(d);
+  };
+  const mark = (d) => {
+    if (same(d, day)) return end ? 'on from' : 'on';
+    if (same(d, end)) return 'on to';
+    return day && end && d > day && d < end ? 'in' : '';
+  };
+  const said = (d) => (!trip ? undefined : same(d, day) ? `${withDow(d)} 가는 날` : same(d, end) ? `${withDow(d)} 마지막 날` : undefined);
+  const ymd = day && `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
   return html`
     <${Sheet} onClose=${onClose}>
       <div class="sheet-h"><h2>${trip ? '여행 날짜' : '목표 시간 설정'}</h2><button class="x" aria-label="닫기" onClick=${onClose}></button></div>
@@ -176,27 +229,27 @@ function DateSheet({ value, onApply, onClose, trip }) {
         <button class="nav next" aria-label="다음 달" onClick=${() => move(1)}></button>
       </div>
       <div class="cal">
-        ${['일', '월', '화', '수', '목', '금', '토'].map((d) => html`<div class="dow">${d}</div>`)}
+        ${DOW.map((d) => html`<div class="dow">${d}</div>`)}
         ${cells.map((d) => (d
-          ? html`<button disabled=${d < today} class=${same(d, day) ? 'on' : ''} onClick=${() => setDay(d)}>${d.getDate()}</button>`
+          ? html`<div class=${`c ${mark(d)}`}><button disabled=${d < today} aria-label=${said(d)} aria-pressed=${!!(same(d, day) || same(d, end))} onClick=${() => pick(d)}>${d.getDate()}</button></div>`
           : html`<span></span>`))}
       </div>
       <div class="cal-t">
-        ${trip
-          ? html`<span>숙박 일수 (고른 날짜에 체크인)</span>
-            <select value=${nights} onChange=${(e) => setNights(Number(e.target.value))} aria-label="숙박 일수">
-              ${Array.from({ length: 7 }, (_, i) => html`<option value=${i + 1}>${i + 1}박</option>`)}
-            </select>`
-          : html`<span>목표 시각</span>
+        ${!trip
+          ? html`<span>목표 시각</span>
             <select value=${hour} onChange=${(e) => setHour(Number(e.target.value))} aria-label="목표 시각">
               ${Array.from({ length: 24 }, (_, h) => html`<option value=${h}>${String(h).padStart(2, '0')}:00</option>`)}
-            </select>`}
+            </select>`
+          : !day ? html`<span class="range hint" aria-live="polite">여행 가는 날을 눌러 주세요</span>`
+          : !end ? html`<span class="range" aria-live="polite"><span>${withDow(day)} –</span> <span class="hint">마지막 날을 눌러 주세요</span></span>`
+          : html`<span class="range" aria-live="polite"><span>${withDow(day)} –</span> <span>${withDow(end)}</span></span><span class="len">${nights}박 ${nights + 1}일</span>`}
       </div>
+      ${tooLong && html`<p class="note" role="status">${MAX_NIGHTS}박 ${MAX_NIGHTS + 1}일까지 고를 수 있어요. 마지막 날을 다시 눌러 주세요.</p>`}
       <div class="actions">
         <button class="btn ghost auto" style="width:90px" onClick=${() => onApply(null)}>해제</button>
         ${trip
-          ? html`<button class="btn" onClick=${() => onApply({ date: day, nights, checkIn: ymd, text: `${dayText}부터 ${nights}박` })}>${dayText}부터 ${nights}박 적용</button>`
-          : html`<button class="btn" onClick=${() => onApply({ date: day, hour, text: `${dayText} ${hh}` })}>${dayText} ${hh} 적용</button>`}
+          ? html`<button class="btn" disabled=${!nights} onClick=${() => onApply({ date: day, nights, checkIn: ymd, text: `${md(day)} – ${md(end)} · ${nights}박 ${nights + 1}일` })}>적용</button>`
+          : html`<button class="btn" onClick=${() => onApply({ date: day, hour, text: `${md(day)} ${hh}` })}>${md(day)} ${hh} 적용</button>`}
       </div>
     <//>`;
 }
@@ -265,6 +318,10 @@ function Invite({ pub, onNext, toast }) {
       <span class="label">초대 링크</span>
       <div class="field" style="font-size:14px;overflow:hidden;white-space:nowrap">${link.replace(/^https?:\/\//, '')}</div>
       <button class="btn" style="margin-top:8px" onClick=${() => copy(link, toast)}>초대 링크 복사</button>
+      <div class="qrbox">
+        <${QR} text=${link} label="초대 링크 QR 코드" />
+        <p>휴대폰 카메라로 찍으면 바로 들어올 수 있어요.</p>
+      </div>
       <p class="note">${[`${pub.origin} 출발`, pub.trip, deadlineText(pub.deadline)].filter(Boolean).join(' · ')}</p>
     <//>`;
 }
@@ -672,9 +729,18 @@ function MyCondsSheet({ view, onClose }) {
     <//>`;
 }
 
+function QRSheet({ link, onClose }) {
+  return html`
+    <${Sheet} mid onClose=${onClose}>
+      <div class="sheet-h"><h2>QR 코드로 초대하기</h2><button class="x" aria-label="닫기" onClick=${onClose}></button></div>
+      <p class="sub" style="margin-bottom:14px">휴대폰 카메라로 찍으면 바로 들어올 수 있어요.</p>
+      <div class="qrbox" style="margin-top:0"><${QR} text=${link} label="초대 링크 QR 코드" /></div>
+    <//>`;
+}
+
 function Waiting({ view, act, frame, toast, onPersona }) {
   const { room, cur, me } = view;
-  const [sheet, setSheet] = useState(false);
+  const [sheet, setSheet] = useState(null);
   const link = `${location.origin}/r/${room.id}`;
   const fighter = room.mode === 'fighter';
   const modeText = !room.closed ? '입장 마감 후 결정' : fighter ? '파이터 모드' : '일반 모드';
@@ -682,11 +748,13 @@ function Waiting({ view, act, frame, toast, onPersona }) {
     ? (me.isHost ? '모두 들어왔으면 입장을 마감해 주세요. 마감하면 진행 방식이 정해져요.' : '방을 만든 사람이 입장을 마감하면 진행 방식이 정해져요.')
     : '모두 조건을 보내면 Agent가 조율을 시작해요.';
   return html`
-    <${Frame} ...${frame} overlay=${sheet && html`<${MyCondsSheet} view=${view} onClose=${() => setSheet(false)} />`}
+    <${Frame} ...${frame}
+      overlay=${sheet === 'conds' ? html`<${MyCondsSheet} view=${view} onClose=${() => setSheet(null)} />`
+        : sheet === 'qr' && !room.closed && html`<${QRSheet} link=${link} onClose=${() => setSheet(null)} />`}
       footer=${html`
         ${me.isHost && !room.closed && html`<button class="btn" disabled=${room.parts.length < 2} onClick=${() => act('close')}>입장 마감하기</button>`}
         <div class="row">
-          <button class="btn ghost" onClick=${() => setSheet(true)}>내 조건 보기</button>
+          <button class="btn ghost" onClick=${() => setSheet('conds')}>내 조건 보기</button>
           ${fighter && html`<button class="btn ghost" onClick=${onPersona}>대리인 설정</button>`}
         </div>`}>
       <h1>다른 참여자를${'\n'}기다리고 있어요</h1>
@@ -705,7 +773,13 @@ function Waiting({ view, act, frame, toast, onPersona }) {
       </div>
       ${!room.closed && html`
         <div class="hr"></div>
-        <div class="mini"><span>${link.replace(/^https?:\/\//, '')}</span><button class="link" onClick=${() => copy(link, toast)}>초대 링크 복사</button></div>
+        <div class="mini">
+          <span class="cut">${link.replace(/^https?:\/\//, '')}</span>
+          <span class="links">
+            <button class="link" onClick=${() => setSheet('qr')}>QR 코드</button>
+            <button class="link" onClick=${() => copy(link, toast)}>초대 링크 복사</button>
+          </span>
+        </div>
         ${me.isHost && room.parts.length < 2 && html`<p class="note">두 명 이상 들어와야 마감할 수 있어요.</p>`}`}
     <//>`;
 }
@@ -1069,6 +1143,10 @@ function Summary({ view, frame, toast }) {
       <div style="margin-top:20px"><${PlanBlocks} results=${view.results} /></div>
       <span class="label">공유 링크</span>
       <div class="field" style="font-size:14px;overflow:hidden;white-space:nowrap">${link.replace(/^https?:\/\//, '')}</div>
+      <div class="qrbox">
+        <${QR} text=${link} label="공유 링크 QR 코드" />
+        <p>휴대폰 카메라로 찍으면 이 요약을 바로 볼 수 있어요.</p>
+      </div>
       <p class="note">링크를 받은 사람은 로그인 없이 이 요약을 볼 수 있어요.</p>
     <//>`;
 }
