@@ -6,6 +6,7 @@
 
 from . import decisions
 from .domain import STAGES, STAGE_LABEL, fmt_day, grouped, half_up, limit_label, plain_number, trip_text
+from .presentation import display_names, explanation_view
 from .store import conds_of, stage_mode, step_of
 
 
@@ -176,8 +177,12 @@ def judge_view(room, sk, me, verdict):
         if cand and cond:
             evidence.append({"candidate": cand["name"], "condition": cond["label"],
                              "status": decisions.stat(stage["matrix"], cond, cand),
-                             "basis": (decisions.cell_of(stage["matrix"], cond, cand) or {}).get("basis", "")})
-    return {"action": verdict["action"], "rationale": verdict["rationale"], "evidence": evidence}
+                             "basis": display_names((decisions.cell_of(stage["matrix"], cond, cand) or {}).get("basis", ""), room["parts"])})
+    first = next((room["cands"].get(ident) for ident in verdict.get("candidate_ids", []) if ident in room["cands"]), None)
+    summary = f'1순위는 {first["name"]}입니다.' if first and verdict["action"] == "recommend" else None
+    return {"action": verdict["action"], "rationale": display_names(verdict["rationale"], room["parts"]),
+            "explanation": explanation_view(verdict["rationale"], room["parts"], verdict.get("explanation"), summary),
+            "evidence": evidence}
 
 
 def fight_view(room, me, sk):
@@ -187,7 +192,9 @@ def fight_view(room, me, sk):
     mine = me["st"][sk]
     names = {part["id"]: part["name"] for part in room["parts"]}
     return {
-        "msgs": [{"id": m["id"], "who": m["who"], "kind": m["kind"], "text": m["text"],
+        "msgs": [{"id": m["id"], "who": m["who"], "kind": m["kind"], "text": display_names(m["text"], room["parts"]),
+                  **({"explanation": explanation_view(m["text"], room["parts"], m.get("explanation"))}
+                     if m["kind"] == "judge" else {}),
                   "name": None if m["who"] == "coord" else names.get(m["who"]), "mine": m["who"] == me["id"]}
                  for m in fight["msgs"]],
         "priv": list(mine["priv"]),  # 내 개입에 대한 답은 나에게만 보인다

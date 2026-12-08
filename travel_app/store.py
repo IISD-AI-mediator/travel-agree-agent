@@ -137,7 +137,8 @@ def say(room, sk, move):
     fight["msgs"].append({
         "id": fight["seq"], "who": move["who"],
         "kind": move.get("kind") or ("coord" if move["who"] == "coord" else "agent"),
-        "text": move["text"] if move.get("text") is not None else notice(move)})
+        "text": move["text"] if move.get("text") is not None else notice(move),
+        **({"explanation": move["explanation"]} if move.get("kind") == "judge" and move.get("explanation") else {})})
     if move["who"] != "coord":
         fight["spoke"][move["who"]] = fight["spoke"].get(move["who"], 0) + 1
 

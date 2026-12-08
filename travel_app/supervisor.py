@@ -3,6 +3,7 @@
 from . import decisions
 from .models import ModelError
 from .places import for_ai
+from .presentation import explanation_text, validate_explanation
 from .store import FIGHT_PICK_SIZE, MAX_DISCUSSION_ROUNDS, PICK_SIZE, conds_of, cur_key, stage_mode
 
 
@@ -63,6 +64,15 @@ def validate_verdict(out, case):
     if not isinstance(out, dict) or out.get("action") not in case["allowed_actions"]:
         reject()
     ids, why, evidence = out.get("candidate_ids"), out.get("rationale"), out.get("evidence")
+    explanation = None
+    if isinstance(why, dict):
+        explanation = validate_explanation(why)
+        why = explanation_text(explanation)
+    elif "explanation" in out:
+        # Agents.judge → graph.supervisor 적용 직전의 두 번째 검증에서도 같은 설명을 보존한다.
+        explanation = validate_explanation(out["explanation"])
+        if why != explanation_text(explanation):
+            reject()
     if (not isinstance(ids, list) or any(not isinstance(i, str) for i in ids)
             or len(ids) != len(set(ids)) or not isinstance(why, str) or not 1 <= len(why.strip()) <= 1000
             or not isinstance(evidence, list) or len(evidence) > 40):
@@ -128,6 +138,7 @@ def validate_verdict(out, case):
         if not any(ref["candidate"] in ids for ref in evidence):
             reject()
     return {"action": action, "candidate_ids": ids, "rationale": why.strip(),
+            **({"explanation": explanation} if explanation else {}),
             "turns": [{"participant": t["participant"], "instruction": t["instruction"].strip()} for t in turns],
             "searches": [{"name": item["name"].strip(), "query": item["query"].strip()} for item in searches],
             "evidence": [{"candidate": r["candidate"], "condition": r["condition"]} for r in evidence]}
