@@ -1,104 +1,162 @@
-<?xml version='1.0' encoding='utf-8'?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 1180" width="1500" height="1180" role="img" font-family="Malgun Gothic, Apple SD Gothic Neo, Noto Sans CJK KR, sans-serif">
-  <title>여행 의견 조율 Agent의 LangGraph</title>
-  <defs>
-    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M0 0L8 4L0 8Z" fill="#52646b" />
-    </marker>
-  </defs>
-  <rect width="1500" height="1180" fill="#f7f7f3" />
-  <text x="40" y="52" font-size="30" font-weight="700" fill="#1c2b33" text-anchor="start">여행 의견 조율 Agent · LangGraph</text>
-  <text x="40" y="84" font-size="16" font-weight="400" fill="#52646b" text-anchor="start">방 하나의 흐름 (travel_coordination). 사람의 입력을 기다리는 곳에서 끝나고, 방에 저장된 단계에서 다시 시작한다.</text>
-  <rect x="960" y="36" width="18" height="18" rx="4" fill="#e8f0fa" stroke="#1f5fa8" stroke-width="1.5" />
-  <text x="986" y="51" font-size="15" font-weight="600" fill="#1f5fa8" text-anchor="start">AI 호출</text>
-  <rect x="1130" y="36" width="18" height="18" rx="4" fill="#eef0f0" stroke="#4b5a60" stroke-width="1.5" />
-  <text x="1156" y="51" font-size="15" font-weight="600" fill="#4b5a60" text-anchor="start">규칙 계산</text>
-  <rect x="1300" y="36" width="18" height="18" rx="4" fill="#e6f3ec" stroke="#1f7a4d" stroke-width="1.5" />
-  <text x="1326" y="51" font-size="15" font-weight="600" fill="#1f7a4d" text-anchor="start">장소 데이터 API</text>
-  <path d="M40 108 H1460" stroke="#b4c0c4" stroke-width="1.5" />
-  <circle cx="70" cy="196" r="6" fill="#1c2b33" />
-  <text x="70" y="226" font-size="14" font-weight="600" fill="#52646b" text-anchor="middle">시작</text>
-  <path d="M78 196 H112" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" />
-  <rect x="116" y="150" width="150" height="92" rx="10" fill="white" stroke="#1c2b33" stroke-width="1.5" />
-  <text x="191" y="190" font-size="18" font-weight="700" fill="#1c2b33" text-anchor="middle">resume</text>
-  <text x="191" y="214" font-size="14" font-weight="400" fill="#52646b" text-anchor="middle">저장된 단계 확인</text>
-  <rect x="330" y="150" width="250" height="92" rx="10" fill="#e8f0fa" stroke="#1f5fa8" stroke-width="1.5" />
-  <text x="344" y="176" font-size="14" font-weight="600" fill="#1f5fa8" text-anchor="start">design_questions</text>
-  <text x="344" y="204" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">질문지 만들기</text>
-  <text x="344" y="227" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">질문 설계 Agent</text>
-  <rect x="330" y="300" width="250" height="92" rx="10" fill="#e8f0fa" stroke="#1f5fa8" stroke-width="1.5" />
-  <text x="344" y="326" font-size="14" font-weight="600" fill="#1f5fa8" text-anchor="start">plan_search</text>
-  <text x="344" y="354" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">무엇을 찾을지 정하기</text>
-  <text x="344" y="377" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">후보 탐색 Agent: 여행지 제안 · 검색어</text>
-  <rect x="640" y="300" width="250" height="92" rx="10" fill="#e6f3ec" stroke="#1f7a4d" stroke-width="1.5" />
-  <text x="654" y="326" font-size="14" font-weight="600" fill="#1f7a4d" text-anchor="start">fetch_places</text>
-  <text x="654" y="354" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">실제 장소 가져오기</text>
-  <text x="654" y="377" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">OpenStreetMap · Google 호텔 · Places</text>
-  <rect x="950" y="300" width="250" height="92" rx="10" fill="#e8f0fa" stroke="#1f5fa8" stroke-width="1.5" />
-  <text x="964" y="326" font-size="14" font-weight="600" fill="#1f5fa8" text-anchor="start">verify_conditions</text>
-  <text x="964" y="354" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">후보 × 조건 검증</text>
-  <text x="964" y="377" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">충족 · 위반 · 미확인과 근거</text>
-  <rect x="330" y="470" width="250" height="92" rx="10" fill="#eef0f0" stroke="#4b5a60" stroke-width="1.5" />
-  <text x="344" y="496" font-size="14" font-weight="600" fill="#4b5a60" text-anchor="start">compare</text>
-  <text x="344" y="524" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">조율 회차 열기</text>
-  <text x="344" y="547" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">일반 모드: 회차를 알리고 잠시 기다림</text>
-  <rect x="640" y="470" width="250" height="92" rx="10" fill="#eef0f0" stroke="#4b5a60" stroke-width="1.5" />
-  <text x="654" y="496" font-size="14" font-weight="600" fill="#4b5a60" text-anchor="start">recommend</text>
-  <text x="654" y="524" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">추천 후보 제시</text>
-  <text x="654" y="547" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">AI 판사의 선택 검증 → 참여자 선택</text>
-  <rect x="330" y="640" width="250" height="92" rx="10" fill="#eef0f0" stroke="#4b5a60" stroke-width="1.5" />
-  <text x="344" y="666" font-size="14" font-weight="600" fill="#4b5a60" text-anchor="start">plan_beat</text>
-  <text x="344" y="694" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">발언 준비</text>
-  <text x="344" y="717" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">첫 입장 또는 판사가 정한 화자·질문</text>
-  <rect x="640" y="640" width="250" height="92" rx="10" fill="#e8f0fa" stroke="#1f5fa8" stroke-width="1.5" />
-  <text x="654" y="666" font-size="14" font-weight="600" fill="#1f5fa8" text-anchor="start">write_lines</text>
-  <text x="654" y="694" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">발언 쓰기</text>
-  <text x="654" y="717" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">대리인 Agent: 주장 강도 · 말투</text>
-  <rect x="950" y="640" width="250" height="92" rx="10" fill="#eef0f0" stroke="#4b5a60" stroke-width="1.5" />
-  <text x="964" y="666" font-size="14" font-weight="600" fill="#4b5a60" text-anchor="start">speak</text>
-  <text x="964" y="694" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">발언 내보내기</text>
-  <text x="964" y="717" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">탈락 · 결론 반영, 발언 간격마다 한 번</text>
-  <rect x="640" y="860" width="250" height="92" rx="10" fill="#e8f0fa" stroke="#1f5fa8" stroke-width="1.5" />
-  <text x="654" y="886" font-size="14" font-weight="600" fill="#1f5fa8" text-anchor="start">supervisor</text>
-  <text x="654" y="914" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">AI 판사</text>
-  <text x="654" y="937" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">실제 대화 검토 → 추가 중재 또는 판결</text>
-  <rect x="640" y="990" width="250" height="92" rx="10" fill="#e6f3ec" stroke="#1f7a4d" stroke-width="1.5" />
-  <text x="654" y="1016" font-size="14" font-weight="600" fill="#1f7a4d" text-anchor="start">find_compromise</text>
-  <text x="654" y="1044" font-size="19" font-weight="700" fill="#1c2b33" text-anchor="start">실제 절충 후보 찾기</text>
-  <text x="654" y="1067" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">여행 지역 확인 → 추가 후보 검증</text>
-  <path d="M266 196 H326" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M266 232 H298 V346 H326" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M266 232 H298 V516 H326" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M266 232 H298 V686 H326" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M580 346 H636" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M890 346 H946" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M1075 392 V430 H455 V466" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M1130 392 V600 H455 V636" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M455 562 V906 H636" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M890 906 H1225 V516 H894" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M640 928 H390 V736" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M840 860 V832 H1075 V736" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M710 952 V986" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M820 990 V956" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M1000 732 V810 H740 V856" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M580 686 H636" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M890 686 H946" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M1110 732 V770 H1160 V736" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M1010 732 V790 H455 V736" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <path d="M1200 660 H1216 V196 H584" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <text x="770" y="424" font-size="13" font-weight="600" fill="#52646b" text-anchor="middle">일반 모드</text>
-  <text x="1172" y="520" font-size="13" font-weight="600" fill="#52646b" text-anchor="middle">파이터 모드</text>
-  <text x="1135" y="790" font-size="13" font-weight="600" fill="#52646b" text-anchor="middle">발언이 남음</text>
-  <text x="730" y="812" font-size="13" font-weight="600" fill="#52646b" text-anchor="middle">장면이 끝나면 다음 장면</text>
-  <text x="900" y="184" font-size="13" font-weight="600" fill="#52646b" text-anchor="middle">결론 → 다음 단계의 질문지</text>
-  <text x="608" y="334" font-size="13" font-weight="600" fill="#52646b" text-anchor="middle">plan</text>
-  <text x="918" y="334" font-size="13" font-weight="600" fill="#52646b" text-anchor="middle">pool</text>
-  <rect x="1246" y="240" width="230" height="130" rx="10" fill="white" stroke="#1f5fa8" stroke-width="1.5" stroke-dasharray="3 4" />
-  <text x="1260" y="266" font-size="14" font-weight="600" fill="#1f5fa8" text-anchor="start">verify_conditions</text>
-  <text x="1260" y="296" font-size="17" font-weight="700" fill="#1c2b33" text-anchor="start">Send × 후보 4곳씩</text>
-  <text x="1260" y="320" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">verify_chunk를 동시에 실행하고</text>
-  <text x="1260" y="340" font-size="13" font-weight="400" fill="#52646b" text-anchor="start">answers 리듀서로 모은다</text>
-  <path d="M1200 320 H1242" fill="none" stroke="#1f5fa8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="2 5" />
-  <path d="M266 232 H298 V906 H636" fill="none" stroke="#52646b" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="6 5" />
-  <text x="40" y="1142" font-size="14" font-weight="400" fill="#52646b" text-anchor="start">점선: 조건부 edge. resume은 어느 노드로든 진입한다. 판사는 추천·토론·절충 후보 탐색 중 다음 단계를 고른다.</text>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1484" viewBox="0 0 1280 1484" role="img" aria-labelledby="title description" lang="ko">
+<title id="title">여행 의견 조율 LangGraph 설계안</title>
+<desc id="description">Planner가 공통 질문과 목표를 정한다. 참여자가 조건을 확인하면 Supervisor가 Send로 개인 검색 서브그래프를 병렬 호출한다. 결과를 합친 뒤 Fighter 토론과 심판의 중재를 거쳐 후보 세 곳을 검토한다. 목표 미달과 거부는 교훈을 기록하고 같은 단계의 계획으로 돌아간다. 승인하면 다음 단계로 넘어가며 음식점이 승인되면 여행 계획이 완성된다.</desc>
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1 L9 5 L1 9 Z" fill="#466071"/></marker>
+  <marker id="return" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1 L9 5 L1 9 Z" fill="#8a4d37"/></marker>
+  <style>
+    text {font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans CJK KR",sans-serif;fill:#192f40}
+    .title {font-size:36px;font-weight:700}.sub {font-size:18px;fill:#425b69}
+    .name {font-size:23px;font-weight:700}.tag {font-size:14px;font-weight:700;fill:#365d83}
+    .detail {font-size:16px;fill:#354c59}.label {font-size:15px;font-weight:600;fill:#385466;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round}
+    .back {font-size:15px;font-weight:600;fill:#89472f;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round}
+    .terminal {font-family:Consolas,monospace;font-size:18px;font-weight:700;fill:#fff}
+    .card {stroke-width:1.5px}.agent .card {fill:#edf4fc;stroke:#85a6c4}.human .card {fill:#f5eefb;stroke:#ae91c0}
+    .tool .card {fill:#eaf6f1;stroke:#83ac9b}.control .card {fill:#f1f4f6;stroke:#a2b2bb}
+    .memory .card {fill:#fff2e9;stroke:#cc997c}.human .tag {fill:#76518b}.tool .tag {fill:#316f59}
+    .control .tag {fill:#4d6271}.memory .tag {fill:#945536}
+    .edge,.loop {fill:none;stroke:#466071;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+    .loop {stroke:#8a4d37;stroke-dasharray:7 5}
+  </style>
+</defs>
+<rect width="1280" height="1484" fill="#fff"/>
+<text x="52" y="62" class="title" text-anchor="start">여행 의견 조율 LangGraph</text>
+<text x="53" y="98" class="sub" text-anchor="start">방장의 여행 테마에서 출발해 여행지 → 숙소 → 음식점을 차례로 합의하는 설계안</text>
+<path d="M52 124 H1228" stroke="#cad4d9"/>
+<g id="flow">
+<path class="edge" d="M390 181 V203" marker-end="url(#arrow)"/>
+<path class="edge" d="M390 295 V329" marker-end="url(#arrow)"/>
+<path class="edge" d="M390 421 V455" marker-end="url(#arrow)"/>
+<path class="edge" d="M622 501 H789" marker-end="url(#arrow)"/>
+<path class="edge" d="M993 583 V643 H622" marker-end="url(#arrow)"/>
+<path class="edge" d="M390 688 V730" marker-end="url(#arrow)"/>
+<path class="edge" d="M390 824 V876" marker-end="url(#arrow)"/>
+<path class="edge" d="M622 901 H682 V780 H622" marker-end="url(#arrow)"/>
+<path class="edge" d="M622 927 H791" marker-end="url(#arrow)"/>
+<path class="edge" d="M791 957 H622" marker-end="url(#arrow)"/>
+<path class="edge" d="M390 974 V1020" marker-end="url(#arrow)"/>
+<path class="edge" d="M390 1112 V1158" marker-end="url(#arrow)"/>
+<path class="edge" d="M390 1250 V1300" marker-end="url(#arrow)"/>
+<path class="edge" d="M390 1392 V1428" marker-end="url(#arrow)"/>
+<path class="loop" d="M622 1066 H791" marker-end="url(#return)"/>
+<path class="loop" d="M622 1204 H791" marker-end="url(#return)"/>
+<path class="loop" d="M1192 1113 H1235 V249 H622" marker-end="url(#return)"/>
+<path class="loop" d="M993 1230 V1297" marker-end="url(#return)"/>
+<path class="loop" d="M1192 1345 H1235 V1115" marker-end="url(#return)"/>
+<path class="edge" d="M158 1346 H67 V249 H158" marker-end="url(#arrow)"/>
+</g>
+<g><rect x="338" y="144" width="104" height="37" rx="18" fill="#20364a"/><text x="390" y="169" class="terminal" text-anchor="middle">START</text></g>
+<text x="710" y="489" class="label" text-anchor="middle">Send × 참여자 수</text>
+<text x="790" y="630" class="label" text-anchor="middle">참여자별 후보·근거 반환</text>
+<text x="403" y="721" class="label" text-anchor="start">검증표를 토론에 전달</text>
+<text x="402" y="857" class="label" text-anchor="start">공개 발언·쟁점</text>
+<text x="693" y="843" class="label" text-anchor="start">추가 토론</text>
+<text x="708" y="917" class="label" text-anchor="middle">교착 · 검색 요청</text>
+<text x="705" y="979" class="label" text-anchor="middle">검증 결과</text>
+<text x="403" y="1005" class="label" text-anchor="start">조율한 추천안 또는 미해결 결과</text>
+<text x="403" y="1143" class="label" text-anchor="start">목표 충족</text>
+<text x="403" y="1281" class="label" text-anchor="start">승인 + 선택한 후보</text>
+<text x="705" y="1055" class="back" text-anchor="middle">목표 미달</text>
+<text x="705" y="1193" class="back" text-anchor="middle">거부 + 사유</text>
+<text x="991" y="236" class="back" text-anchor="middle">같은 단계 · 교훈을 읽고 재계획</text>
+<text x="1008" y="1273" class="back" text-anchor="start">재계획 한도 도달</text>
+<text x="79" y="1291" class="label" text-anchor="start">여행지·숙소 승인</text>
+<text x="79" y="1315" class="label" text-anchor="start">다음 단계</text>
+<text x="403" y="1417" class="label" text-anchor="start">음식점 승인</text>
+<g id="planner" class="agent">
+  <rect class="card" x="158" y="203" width="464" height="92" rx="12"/>
+  <text x="177" y="226" class="tag" text-anchor="start">Planning · Structured Output</text>
+  <text x="177" y="256" class="name" text-anchor="start">Planner | 이번 단계의 질문 설계</text>
+  <text x="177" y="282" class="detail" text-anchor="start">테마·앞서 확정한 장소·성찰 기록 → 공통 질문과 기준</text>
+</g>
+<g id="collect-input" class="human">
+  <rect class="card" x="158" y="329" width="464" height="92" rx="12"/>
+  <text x="177" y="352" class="tag" text-anchor="start">Human-in-the-Loop · 입력</text>
+  <text x="177" y="382" class="name" text-anchor="start">참여자별 답변과 조건 확인</text>
+  <text x="177" y="408" class="detail" text-anchor="start">같은 질문에 각자 응답하고 필수·선호 조건을 확인</text>
+</g>
+<g id="supervisor-dispatch" class="agent">
+  <rect class="card" x="158" y="455" width="464" height="92" rx="12"/>
+  <text x="177" y="478" class="tag" text-anchor="start">Supervisor · Conditional Edge · 상위 모델</text>
+  <text x="177" y="508" class="name" text-anchor="start">Supervisor | 개인 대리인에게 배정</text>
+  <text x="177" y="534" class="detail" text-anchor="start">공통 과업에 각자의 조건을 붙여 N개 작업으로 분기</text>
+</g>
+<g id="personal-worker" class="tool">
+  <rect class="card" x="791" y="329" width="401" height="240" rx="12"/>
+  <text x="810" y="353" class="tag">Parallelization · Subgraph · 중간급 모델</text>
+  <text x="810" y="383" class="name">개인 대리인 × N | 병렬 검색</text>
+  <text x="810" y="409" class="detail">같은 서브그래프에 각자의 조건을 전달</text>
+  <path class="edge" d="M792 501 H820 M820 501 V447 H847 M820 501 H847 M820 501 V548 H847"/>
+  <path class="edge" d="M1131 447 H1162 V548 H1131 M1131 501 H1192"/>
+  <circle cx="820" cy="501" r="4" fill="#466071"/>
+  <circle cx="1162" cy="501" r="4" fill="#466071"/>
+  <path class="edge" d="M1192 501 H1204 V583 H993"/>
+  <rect x="847" y="429" width="284" height="36" rx="7" fill="#fff" stroke="#83ac9b"/>
+  <rect x="847" y="483" width="284" height="36" rx="7" fill="#fff" stroke="#83ac9b"/>
+  <rect x="847" y="530" width="284" height="36" rx="7" fill="#fff" stroke="#83ac9b"/>
+  <text x="989" y="453" class="detail" text-anchor="middle">대리인 A → web_search</text>
+  <text x="989" y="507" class="detail" text-anchor="middle">대리인 B → web_search</text>
+  <text x="989" y="554" class="detail" text-anchor="middle">… 대리인 N → web_search</text>
+</g>
+<g id="supervisor-collect" class="control">
+  <rect class="card" x="158" y="596" width="464" height="92" rx="12"/>
+  <text x="177" y="619" class="tag" text-anchor="start">Fan-in · Reducer</text>
+  <text x="177" y="649" class="name" text-anchor="start">Supervisor | 제안을 모아 토론 소집</text>
+  <text x="177" y="675" class="detail" text-anchor="start">N개 결과를 합쳐 중복 장소를 정리하고 검증표 작성</text>
+</g>
+<g id="fighter" class="agent">
+  <rect class="card" x="158" y="732" width="464" height="92" rx="12"/>
+  <text x="177" y="755" class="tag" text-anchor="start">Multi-Agent · Fighter mode</text>
+  <text x="177" y="785" class="name" text-anchor="start">개인 대리인들의 토론</text>
+  <text x="177" y="811" class="detail" text-anchor="start">각자의 추천·양보 가능 조건·상대 제안에 대한 응답</text>
+</g>
+<g id="judge" class="agent">
+  <rect class="card" x="158" y="878" width="464" height="96" rx="12"/>
+  <text x="177" y="901" class="tag" text-anchor="start">Evaluator Subgraph · Conditional Edge · 상위 모델</text>
+  <text x="177" y="931" class="name" text-anchor="start">심판 | 합의 가능성 판단</text>
+  <text x="177" y="957" class="detail" text-anchor="start">공개 발언과 검증표 → 추천·추가 토론·절충 검색</text>
+</g>
+<g id="compromise" class="tool">
+  <rect class="card" x="791" y="878" width="401" height="116" rx="12"/>
+  <text x="810" y="901" class="tag" text-anchor="start">Subgraph · Tool Use</text>
+  <text x="810" y="931" class="name" text-anchor="start">절충 후보 검색과 검증</text>
+  <text x="810" y="957" class="detail" text-anchor="start">대화로 풀기 어려운 쟁점으로 다시 검색</text>
+  <text x="810" y="980" class="detail" text-anchor="start">검증한 새 후보와 남은 쟁점을 심판에게 반환</text>
+</g>
+<g id="monitor" class="control">
+  <rect class="card" x="158" y="1020" width="464" height="92" rx="12"/>
+  <text x="177" y="1043" class="tag" text-anchor="start">Goal Setting &amp; Monitoring</text>
+  <text x="177" y="1073" class="name" text-anchor="start">추천안이 단계 목표를 충족했는가?</text>
+  <text x="177" y="1099" class="detail" text-anchor="start">서로 다른 후보 3곳·근거·필수조건을 점검</text>
+</g>
+<g id="review" class="human">
+  <rect class="card" x="158" y="1158" width="464" height="92" rx="12"/>
+  <text x="177" y="1181" class="tag" text-anchor="start">Human-in-the-Loop · 승인</text>
+  <text x="177" y="1211" class="name" text-anchor="start">사람이 세 후보와 판정 근거 검토</text>
+  <text x="177" y="1237" class="detail" text-anchor="start">승인 시 1곳을 선택하고, 거부 시 이유를 남김</text>
+</g>
+<g id="reflexion" class="memory">
+  <rect class="card" x="791" y="1042" width="401" height="188" rx="12"/>
+  <text x="810" y="1065" class="tag" text-anchor="start">Reflexion · Episodic Memory</text>
+  <text x="810" y="1095" class="name" text-anchor="start">교훈을 기록하고 재계획</text>
+  <text x="810" y="1121" class="detail" text-anchor="start">목표 미달 또는 거부 사유를 평가</text>
+  <text x="810" y="1144" class="detail" text-anchor="start">실패 원인과 다음 검색 지침을 기록</text>
+  <text x="810" y="1167" class="detail" text-anchor="start">해당 단계의 reflections에 교훈을 누적</text>
+  <text x="810" y="1190" class="detail" text-anchor="start">재시도 여유가 있으면 Planner로 복귀</text>
+</g>
+<g id="progress" class="control">
+  <rect class="card" x="158" y="1300" width="464" height="92" rx="12"/>
+  <text x="177" y="1323" class="tag" text-anchor="start">Fixed Workflow · Progress</text>
+  <text x="177" y="1353" class="name" text-anchor="start">선택 결과 저장과 단계 전환</text>
+  <text x="177" y="1379" class="detail" text-anchor="start">여행지·숙소 승인 시에만 단계 인덱스를 증가</text>
+</g>
+<g id="on-hold" class="human">
+  <rect class="card" x="791" y="1299" width="401" height="92" rx="12"/>
+  <text x="810" y="1322" class="tag" text-anchor="start">Human-in-the-Loop · 보류</text>
+  <text x="810" y="1352" class="name" text-anchor="start">사람의 조건 조정 대기</text>
+  <text x="810" y="1378" class="detail" text-anchor="start">조건을 새로 합의하면 같은 단계에서 재개</text>
+</g>
+<g><rect x="338" y="1431" width="104" height="37" rx="18" fill="#20364a"/><text x="390" y="1456" class="terminal" text-anchor="middle">END</text></g>
+<text x="478" y="1456" class="label" text-anchor="start">여행 계획 확정</text>
 </svg>

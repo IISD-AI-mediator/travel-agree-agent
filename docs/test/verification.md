@@ -41,10 +41,6 @@ python scripts/mock_server.py
 
 키 없이 화면과 흐름을 본다. 가짜 AI라서 대리인의 말이 "발언 지시" 그대로 나온다.
 
-## LangGraph 그림
+## LangGraph 설계도
 
-```powershell
-python docs/langraph/export_graph.py
-```
-
-컴파일된 그래프에서 노드와 edge를 읽어 `docs/langraph/travel-graph.svg`를 만든다. 그래프가 바뀌었는데 그림을 고치지 않으면 실패한다. SVG를 브라우저에서 열면 최신 흐름을 볼 수 있다.
+강의 패턴을 적용한 여행 조율 설계와 분기별 설명은 [LangGraph 설계 문서](../langraph/README.md)에서 확인한다.

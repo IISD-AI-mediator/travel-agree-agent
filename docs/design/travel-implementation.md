@@ -20,7 +20,7 @@
 - **AI를 부르는 입력.** 대화, 조건 정리, 개입처럼 요청 안에서 AI를 부르는 입력은 읽고 → AI를 부르고 → 다시 확인한 뒤 적는다. AI 호출은 트랜잭션 밖에서 진행한다. 대화는 답변을 받은 뒤 개인 입력 상태가 그대로일 때 사용자 발언과 대리인 발언을 함께 저장한다.
 - **정리.** `ROOM_DAYS`일 동안 쓰지 않은 방은 새 방을 만들 때 지운다. 저장해 둘 수 있는 방은 `ROOM_LIMIT`개까지다.
 
-[방 저장소](../../travel_app/store.py) · [그래프](../../travel_app/graph.py) · [실행기](../../travel_app/runner.py) · [그래프 내보내기](../langraph/export_graph.py) · [그래프 그림](../langraph/travel-graph.svg)
+[방 저장소](../../travel_app/store.py) · [실행 그래프](../../travel_app/graph.py) · [실행기](../../travel_app/runner.py) · [여행 의견 조율 LangGraph 설계안](../langraph/README.md)
 
 ## 모델과 데이터 계약
 

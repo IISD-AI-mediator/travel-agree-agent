@@ -128,7 +128,7 @@ docs/
   design/                   화면 설계(travel-flow.md), 구현 명세(travel-implementation.md)
   api/travel.md             HTTP API
   test/verification.md      검증 방법
-  langraph/                 컴파일된 LangGraph를 그림으로 내보내기(export_graph.py)와 그 그림
+  langraph/                 여행 의견 조율 LangGraph 설계도와 단계별 설명
 .github/workflows/verify-release.yml   푸시 · PR 때 Linux · Windows에서 테스트 실행
 ```
 
