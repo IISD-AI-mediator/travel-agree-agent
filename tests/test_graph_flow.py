@@ -457,6 +457,18 @@ class SmartJudgeTests(FlowCase, unittest.TestCase):
         chat = [m for m in ctx.view(room, a)["cur"]["debate"]["msgs"] if m["kind"] == "judge"][-1]
         self.assertTrue(chat["explanation"]["method"], "대화방의 심판 카드에도 절충 방식이 보인다")
 
+    def test_judge_respects_a_place_everyone_agreed_on_in_the_debate(self):
+        from travel_app.judge import second_thought
+        row = lambda ident, broken, by=None: {"id": ident, "firm_broken": broken, "dominated_by": by}
+        case = {"candidates": [{"id": "x", "name": "완도"}, {"id": "y", "name": "경주"}],
+                "analysis": {"fair_order": ["x", "y"], "agreed_in_debate": "y",
+                             "per_candidate": [row("x", 0), row("y", 0, by="x")]}}
+        verdict = lambda top: {"action": "recommend", "candidate_ids": [top, "y" if top == "x" else "x"]}
+        self.assertIn("경주", second_thought(verdict("x"), case), "점수가 더 높아도 합의한 곳을 제치면 다시 묻는다")
+        self.assertIsNone(second_thought(verdict("y"), case), "합의한 곳이 1순위면 그대로 둔다")
+        case["analysis"]["per_candidate"][1]["firm_broken"] = 1
+        self.assertIsNone(second_thought(verdict("x"), case), "합의한 곳이 꼭 지켜요를 더 깨면 합의를 앞세우지 않는다")
+
     def test_judge_is_asked_again_when_it_ranks_a_worse_place_first(self):
         asked = []
 

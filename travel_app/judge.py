@@ -51,7 +51,13 @@ def analysis_for(room, sk, eligible):
     by_pid = conds_by_pid(room, sk)
     gave, owed = earlier_concessions(room, sk)
     rows = decisions.fairness(stage["matrix"], eligible, by_pid, owed)
+    # 대리인들이 토론 끝에 모두 같은 곳을 밀고 있으면 그곳이 사람들이 스스로 이른 합의다
+    picks = {stage["debate"]["picks"].get(part["id"]) for part in room["parts"]} if stage.get("debate") else set()
+    agreed = next(iter(picks)) if len(picks) == 1 and None not in picks else None
+    if agreed not in {cand["id"] for cand in eligible}:
+        agreed = None
     return {
+        "agreed_in_debate": agreed,
         "how_to_read": "score는 0~1 (꼭 지켜요는 2점, 양보 가능해요는 1점, 미확인은 절반). min_score가 높을수록 가장 아쉬운 사람이 덜 아쉽다.",
         "fair_order": [row["id"] for row in rows],
         "per_candidate": [{
@@ -208,6 +214,13 @@ def second_thought(verdict, case):
     names = {c["id"]: c["name"] for c in case["candidates"]}
     top = rows.get(verdict["candidate_ids"][0])
     best = rows.get(case["analysis"]["fair_order"][0]) if case["analysis"]["fair_order"] else None
+    agreed = rows.get(case["analysis"].get("agreed_in_debate"))
+    if agreed and agreed["firm_broken"] <= (best["firm_broken"] if best else 0):
+        # 사람들이 대화로 이른 합의가 누구의 꼭 지켜요도 더 깨지 않으면 그 합의가 먼저다
+        if top and top["id"] == agreed["id"]:
+            return None
+        return (f'대리인들이 토론 끝에 모두 {names[agreed["id"]]}(으)로 의견을 모았고, 그곳은 꼭 지켜요를 더 깨지 않는다. '
+                "조건표에 없는 사정(거리, 사용자의 부탁 등)으로 이른 합의도 존중해 그곳을 1순위로 둔다.")
     if not top or not best or top["id"] == best["id"]:
         return None
     if top["dominated_by"]:
