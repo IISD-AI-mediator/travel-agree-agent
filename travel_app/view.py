@@ -1,13 +1,19 @@
 """참여자 한 명에게 보여 줄 화면 상태를 만든다.
 
-일반 모드에서는 다른 사람의 조건·대화·사유를 절대 넣지 않는다. 파이터 모드에서는 싸움에 나온 조건이 모두에게 보인다.
-장소 카드에 검색 출처를 함께 표시한다. 리뷰 원문은 조건 검증에 사용한다.
+대리인들의 토론은 단체 대화방에서 열리므로 토론에 나온 조건과 발언은 모든 참여자에게 보인다.
+조건을 입력하는 동안의 1:1 대화, 내 대리인의 조사 과정, 끼어들기에 대한 답은 본인에게만 보인다.
+장소 카드에는 검색 출처를 함께 표시한다. 사진은 참고용이고 조건 검증의 근거가 아니다.
 """
 
+import time
+
 from . import decisions
-from .domain import STAGES, STAGE_LABEL, fmt_day, grouped, half_up, limit_label, plain_number, trip_text
+from .domain import STAGES, STAGE_LABEL, fmt_day, grouped, half_up, plain_number, trip_text
+from .judge import METHODS
 from .presentation import display_names, explanation_view
-from .store import conds_of, stage_mode, step_of
+from .store import MAX_INTERVENTIONS, MAX_RETRIES, MAX_ROUNDS, conds_of, cur_key, leveled, step_of
+
+SOURCE = {"hotels": "Google 호텔", "osm": "© OpenStreetMap", "web": "웹 검색"}
 
 
 def _stars(cand):
@@ -46,6 +52,32 @@ def _night(cand):
     return f'1박 {_won(stay["perNight"], stay["currency"])}~' if stay else None
 
 
+def cand_line(cand, origin=None):
+    """후보를 한 줄로: 유형 · 평점 · 가격 (여행지는 주소 · 거리)"""
+    if cand.get("stage") == "dest":
+        distance = cand.get("distanceKm")
+        bits = [cand["name"], cand.get("address"),
+                f'{origin + "에서 " if origin else ""}약 {distance}km' if distance is not None else None]
+    else:
+        bits = [cand["name"], cand.get("type"), _stars(cand), _night(cand) or _home_price(cand) or _price(cand)]
+    return " · ".join(bit for bit in bits if bit)
+
+
+def card_view(room, cand_id):
+    """대화방에 붙는 장소 카드: 이름, 한 줄 정보, 사진, 지도 미리보기"""
+    cand = room["cands"].get(cand_id)
+    if not cand:
+        return None
+    names = {part["id"]: part["name"] for part in room["parts"]}
+    location = cand.get("location")
+    return {
+        "id": cand["id"], "stage": cand.get("stage"), "name": cand["name"], "sub": cand_line(cand, room["origin"]).partition(" · ")[2],
+        "image": cand.get("image"), "location": location if location else None,
+        "mapsUri": cand.get("mapsUri") or None, "src": SOURCE.get(cand.get("source"), "Google Maps"),
+        "by": [names[pid] for pid in cand.get("by") or [] if pid in names],
+    }
+
+
 def cand_view(room, sk, cand_id, check_conds=()):
     """후보 한 곳의 공개 정보.
 
@@ -58,12 +90,10 @@ def cand_view(room, sk, cand_id, check_conds=()):
     distance = cand.get("distanceKm")
     facts = []
     if sk == "dest":
-        bits = [cand.get("address"), f'{room["origin"]}에서 약 {distance}km' if distance is not None else None]
         facts.append(["위치", cand.get("address")])
         if distance is not None:
             facts.append(["거리", f'{room["origin"]}에서 직선거리 약 {distance}km'])
     else:
-        bits = [cand.get("type"), _stars(cand), _night(cand) or _home_price(cand) or _price(cand)]
         if cand.get("type"):
             facts.append(["유형", cand["type"]])
         if cand.get("address"):
@@ -94,66 +124,109 @@ def cand_view(room, sk, cand_id, check_conds=()):
             facts.append(["체크인", " · ".join(part for part in (
                 info.get("checkIn"), info.get("checkOut") and f'체크아웃 {info["checkOut"]}') if part)])
     home = cand.get("priceHome")
+    card = card_view(room, cand_id)
     return {
-        "id": cand["id"], "name": cand["name"], "sub": " · ".join(bit for bit in bits if bit),
-        "blurb": cand.get("summary") or None, "facts": facts, "mapsUri": cand.get("mapsUri") or None,
+        **card, "blurb": cand.get("summary") or None, "facts": [fact for fact in facts if fact[1]],
         "mapsTitle": cand.get("mapsTitle"), "webSource": cand.get("webSource"),
-        "src": {"hotels": "Google 호텔", "osm": "© OpenStreetMap", "web": "웹 검색"}.get(cand.get("source"), "Google Maps"),
         "priceNote": ("요금 · Google 호텔, 조회 시점 최저가" if cand.get("stayPrice")
                       else f'원화 환산 · {fmt_day(home["date"])} 환율 (ExchangeRate-API)' if home else None),
-        "checks": [{"label": cond["label"], "status": decisions.stat(stage["matrix"], cond, cand),
-                    "basis": (decisions.cell_of(stage["matrix"], cond, cand) or {}).get("basis") or ""}
+        "checks": [{"label": cond["label"], "level": cond["level"], "status": decisions.stat(stage["matrix"], cond, cand),
+                    "basis": display_names((decisions.cell_of(stage["matrix"], cond, cand) or {}).get("basis") or "",
+                                           room["parts"])}
                    for cond in check_conds],
     }
 
 
-def _mine(part, sk):
-    return [cond for cond in part["st"][sk]["conds"] if cond["level"]]
+def ranking_view(room, sk, verdict, mine=(), counts=None):
+    """심판이 낸 후보와 근거: 왜 이 순위인지, 어떤 조건을 반영했는지, 어디서 절충했는지"""
+    if not verdict or verdict.get("action") != "recommend":
+        return []
+    stage = room["stages"][sk]
+    names = {part["id"]: part["name"] for part in room["parts"]}
+    owners = {}
+    for cond in conds_of(room, sk):
+        owners.setdefault(cond["vkey"], []).append(cond)
+    rows = []
+    for index, row in enumerate(verdict["ranking"]):
+        cand = room["cands"].get(row["id"])
+        if not cand:
+            continue
+
+        def cite(key, how=None):
+            conds = owners.get(key) or []
+            if not conds:
+                return None
+            cond = conds[0]
+            return {"label": cond["label"], "owners": list(dict.fromkeys(names[c["pid"]] for c in conds)),
+                    "level": "must" if any(c["level"] == "must" for c in conds) else "flex",
+                    "status": decisions.stat(stage["matrix"], cond, cand),
+                    "basis": display_names((decisions.cell_of(stage["matrix"], cond, cand) or {}).get("basis") or "",
+                                           room["parts"]),
+                    **({"how": display_names(how, room["parts"])} if how is not None else {})}
+
+        people = []
+        for part in room["parts"]:  # 사람별 만족도: 이 후보가 각자의 조건을 얼마나 지키는가
+            sat = decisions.satisfaction(stage["matrix"], cand, leveled(part["st"][sk]))
+            people.append({"name": part["name"], "must": [sat["must_ok"], sat["must_total"]],
+                           "flex": [sat["flex_ok"], sat["flex_total"]], "score": round(sat["score"] * 100),
+                           "broken": [cond["label"] for cond in sat["broken"]]})
+        rows.append({
+            "rank": index + 1, "cand": cand_view(room, sk, row["id"], mine), "people": people,
+            "why": display_names(row["why"], room["parts"]),
+            "reflected": [item for item in (cite(key) for key in row["reflected"]) if item],
+            "conceded": [item for item in (cite(item["condition"], item["how"]) for item in row["conceded"]) if item],
+            **({"approvals": counts.get(row["id"], 0)} if counts is not None else {}),
+        })
+    return rows
+
+
+def judge_view(room, verdict, sk=None):
+    if not verdict or verdict.get("action") != "recommend" or not verdict.get("explanation"):
+        return None
+    out = explanation_view(verdict["rationale"], room["parts"], verdict["explanation"])
+    names = {part["id"]: part["name"] for part in room["parts"]}
+    labels = {cond["vkey"]: cond["label"] for cond in conds_of(room, sk)} if sk else {}
+    # 절충 방식과 맞교환: 누가 무엇을 내려놓고 대신 무엇을 얻는가
+    out["method"] = METHODS.get(verdict.get("method"))
+    out["deals"] = [{"who": names[deal["who"]], "gives": labels[deal["gives"]],
+                     "gets": display_names(deal["gets"], room["parts"])}
+                    for deal in verdict.get("deals") or [] if deal["who"] in names and deal["gives"] in labels]
+    return out
 
 
 def result_view(room, sk, me):
     result = room["results"].get(sk)
     if not result:
         return None
-    total = len(room["parts"])
     index = STAGES.index(sk)
-    mine = _mine(me, sk) if me else []
-    mode = stage_mode(room, sk)
-    visible = conds_of(room, sk) if me and mode == "fighter" else mine
-    unknown = [item["label"] for item in result["unknown"]
-               if me and (mode == "fighter" or item["pid"] == me["id"])]
-    verdict = result.get("judge") or {}
-    recommendations = []
-    if result["how"] == "fight" and verdict.get("action") == "recommend":
-        matrix = room["stages"][sk]["matrix"]
-        for ident in verdict["candidate_ids"]:
-            cand = room["cands"][ident]
-            recommendations.append({
-                "cand": cand_view(room, sk, ident, visible),
-                "violated": list(dict.fromkeys(c["label"] for c in decisions.must_violations(matrix, cand, visible))),
-                "unknown": list(dict.fromkeys(c["label"] for c in decisions.must_unknowns(matrix, cand, visible))),
-            })
+    mine = leveled(me["st"][sk]) if me else []
+    verdict = result.get("judge")
     return {
-        "key": sk, "label": STAGE_LABEL[sk], "mode": mode, "how": result["how"],
-        "rankOnly": mode == "normal" and sk == "food",  # 일반 모드 음식점은 순위만 보여 준다
-        "cand": cand_view(room, sk, result["candId"], mine),
-        "score": result["score"], "unknown": list(dict.fromkeys(unknown)),
-        "recommendations": recommendations,
-        "aiOrder": (room["stages"][sk]["pick"] or {}).get("aiOrder", False),
-        "judge": judge_view(room, sk, me, result.get("judge")),
-        "ranking": [{"rank": i + 1, "cand": cand_view(room, sk, row["id"], mine), "picks": row["picks"], "total": total,
-                     "level": decisions.score_label(row)} for i, row in enumerate(result["ranking"])]
-        if result["ranking"] else None,
-        "tied": [room["cands"][ident]["name"] for ident in result["tied"]] if result["tied"] else None,
+        "key": sk, "label": STAGE_LABEL[sk], "cand": cand_view(room, sk, result["candId"], mine),
+        "approvals": result["counts"].get(result["candId"], 0), "total": result["total"],
+        "attempt": result["attempt"] + 1,
+        "unknown": list(dict.fromkeys(item["label"] for item in result["unknown"])),
+        "ranking": ranking_view(room, sk, verdict, mine, result["counts"]),
+        "judge": judge_view(room, verdict, sk),
         "next": STAGE_LABEL[STAGES[index + 1]] if index < len(STAGES) - 1 else None,
     }
+
+
+def failed_view(room):
+    failed = room.get("failed")
+    if not failed:
+        return None
+    return {"stage": failed["stage"], "label": failed["label"], "text": failed["text"],
+            "reason": display_names(failed["reason"], room["parts"]),
+            "lessons": [display_names(item["text"], room["parts"]) for item in room["reflections"]
+                        if item["stage"] == failed["stage"]]}
 
 
 def summary_view(room):
     """공유 링크로 보는 여행 계획 요약"""
     done = all(room["results"].get(key) for key in STAGES)
-    return {"id": room["id"], "title": room["title"], "mode": room["mode"], "done": done, "people": len(room["parts"]),
-            "trip": trip_text(room["trip"]),
+    return {"id": room["id"], "title": room["title"], "done": done, "people": len(room["parts"]),
+            "trip": trip_text(room["trip"]), "failed": failed_view(room),
             "results": {key: result_view(room, key, None) for key in STAGES} if done else None}
 
 
@@ -162,49 +235,96 @@ def public_view(room):
             "trip": trip_text(room["trip"]), "closed": room["closed"], "people": len(room["parts"])}
 
 
-def judge_view(room, sk, me, verdict):
-    if not verdict or not me:
+def typing_of(room, sk):
+    """지금 누가 쓰고 있는가 (카톡의 '입력 중'). 저장된 상태에서 바로 알 수 있다: 다음에 나올 말의 주인"""
+    stage = room["stages"][sk]
+    if stage["error"] or room.get("failed") or not stage["debate"] or sk != cur_key(room):
         return None
-    if stage_mode(room, sk) != "fighter":
-        # LLM의 자유서술에는 다른 참여자의 비공개 조건이 섞일 수 있어 일반 모드에는 보내지 않는다.
-        return {"action": verdict["action"], "rationale": "AI 판사가 검증 결과를 검토해 추천 후보를 정리했어요.",
-                "evidence": []}
-    stage = room["stages"][sk]
-    conds = {c["vkey"]: c for p in room["parts"] for c in _mine(p, sk)}
-    evidence = []
-    for ref in verdict["evidence"]:
-        cand, cond = room["cands"].get(ref["candidate"]), conds.get(ref["condition"])
-        if cand and cond:
-            evidence.append({"candidate": cand["name"], "condition": cond["label"],
-                             "status": decisions.stat(stage["matrix"], cond, cand),
-                             "basis": display_names((decisions.cell_of(stage["matrix"], cond, cand) or {}).get("basis", ""), room["parts"])})
-    first = next((room["cands"].get(ident) for ident in verdict.get("candidate_ids", []) if ident in room["cands"]), None)
-    summary = f'1순위는 {first["name"]}입니다.' if first and verdict["action"] == "recommend" else None
-    return {"action": verdict["action"], "rationale": display_names(verdict["rationale"], room["parts"]),
-            "explanation": explanation_view(verdict["rationale"], room["parts"], verdict.get("explanation"), summary),
-            "evidence": evidence}
+    names = {part["id"]: part["name"] for part in room["parts"]}
+    hold = room.get("hold")
+    if hold and hold["until"] > time.time() and stage["phase"] in ("debate", "judge"):
+        return {"who": hold["by"], "kind": "user", "name": names.get(hold["by"]),
+                "text": f'{names.get(hold["by"], "참여자")} 님이 대리인에게 말하는 중'}
+    step = step_of(room)
+    debate = stage["debate"]
+    if step == "speak":
+        head = debate["queue"][0]
+        if head.get("kind") == "search":
+            return {"who": head["who"], "kind": "search", "name": names.get(head["who"]),
+                    "text": f'{names.get(head["who"], "")}의 대리인이 검색하는 중'}
+        return {"who": head["who"], "kind": "agent", "name": names.get(head["who"]),
+                "text": f'{names.get(head["who"], "")}의 대리인이 입력 중'}
+    if step == "personal_agent":
+        who = debate["turns"][0]
+        return {"who": who, "kind": "agent", "name": names.get(who), "text": f'{names.get(who, "")}의 대리인이 입력 중'}
+    if step == "verify":
+        return {"who": "coord", "kind": "coord", "name": None, "text": "바뀐 조건으로 후보를 다시 확인하는 중"}
+    if step == "supervisor":
+        return {"who": "coord", "kind": "coord", "name": None,
+                "text": "곧 심판에게 넘겨요" if debate["closing"] else "진행자가 정리하는 중"}
+    if step == "find_compromise":
+        return {"who": "judge", "kind": "judge", "name": None, "text": "심판이 절충 후보를 찾는 중"}
+    if step == "judge":
+        return {"who": "judge", "kind": "judge", "name": None, "text": "심판이 후보를 고르는 중"}
+    if step == "reflect":
+        return {"who": "coord", "kind": "coord", "name": None, "text": "이번 시도를 돌아보는 중"}
+    return None
 
 
-def fight_view(room, me, sk):
-    """싸움 기록. 파이터 모드에서는 대리인들의 발언과 조건이 모든 참여자에게 그대로 보인다"""
+def debate_view(room, me, sk):
+    """대리인들의 단체 대화방. 발언과 조건이 모든 참여자에게 그대로 보인다"""
     stage = room["stages"][sk]
-    fight = stage["fight"]
+    debate = stage["debate"]
     mine = me["st"][sk]
     names = {part["id"]: part["name"] for part in room["parts"]}
+    msgs = []
+    latest = judge_view(room, stage.get("judge"), sk)  # 지금 판단에는 절충 방식과 맞교환도 붙인다
+    for m in debate["msgs"]:
+        msgs.append({
+            "id": m["id"], "who": m["who"], "kind": m["kind"], "round": m["round"],
+            "text": display_names(m["text"], room["parts"]),
+            "name": None if m["who"] in ("coord", "judge") else names.get(m["who"]), "mine": m["who"] == me["id"],
+            **({"card": card_view(room, m["card"])} if m.get("card") else {}),
+            **({"re": {"name": names.get(m["re"]["who"], "?"), "mine": m["re"]["who"] == me["id"], "text": m["re"]["text"]}}
+               if m.get("re") else {}),
+            **({"source": m["source"]} if m.get("source") else {}),
+            **({"explanation": (latest if latest and m["text"] == stage["judge"]["rationale"]
+                                else explanation_view(m["text"], room["parts"], m.get("explanation")))}
+               if m["kind"] == "judge" else {}),
+        })
+    left = MAX_INTERVENTIONS - mine["interventions"]
+    live = stage["phase"] in ("debate", "judge", "review")
     return {
-        "msgs": [{"id": m["id"], "who": m["who"], "kind": m["kind"], "text": display_names(m["text"], room["parts"]),
-                  **({"explanation": explanation_view(m["text"], room["parts"], m.get("explanation"))}
-                     if m["kind"] == "judge" else {}),
-                  "name": None if m["who"] == "coord" else names.get(m["who"]), "mine": m["who"] == me["id"]}
-                 for m in fight["msgs"]],
-        "priv": list(mine["priv"]),  # 내 개입에 대한 답은 나에게만 보인다
-        "cands": [{"id": cand["id"], "name": cand["name"], "alive": cand["id"] in fight["alive"]} for cand in stage["pool"]],
+        "msgs": msgs,
+        "priv": list(mine["priv"]),  # 내 끼어들기에 대한 답은 나에게만 보인다
+        "typing": typing_of(room, sk),
+        "round": debate["round"], "maxRounds": MAX_ROUNDS, "closing": debate["closing"],
+        "picks": [{"name": part["name"], "me": part["id"] == me["id"],
+                   "cand": (room["cands"].get(debate["picks"].get(part["id"])) or {}).get("name")}
+                  for part in room["parts"]],
         "board": [{"name": part["name"], "me": part["id"] == me["id"], "intensity": part["persona"]["intensity"],
                    "tone": part["persona"]["tone"], "style": part["persona"]["style"] or "",
-                   "conds": [{"label": cond["label"], "level": cond["level"]} for cond in _mine(part, sk)]}
+                   "conds": [{"label": cond["label"], "level": cond["level"]} for cond in leveled(part["st"][sk])]}
                   for part in room["parts"]],
-        "canIntervene": stage["phase"] == "fight" and not mine["intervened"] and not stage["error"],
-        "judging": bool(stage.get("judgePending")),
+        "canIntervene": live and left > 0 and not stage["error"] and not room.get("failed"),
+        "left": max(0, left), "maxInterventions": MAX_INTERVENTIONS,
+    }
+
+
+def review_view(room, me, sk):
+    """HITL ②: 심판이 낸 후보마다 승인 / 거부를 누른다"""
+    stage = room["stages"][sk]
+    review = stage["review"]
+    if not review:
+        return None
+    ballot = review["votes"].get(me["id"])
+    return {
+        "ranking": ranking_view(room, sk, stage["judge"], leveled(me["st"][sk])),
+        "judge": judge_view(room, stage["judge"], sk),
+        "myVotes": dict(ballot) if ballot else None, "myReason": review["reasons"].get(me["id"], ""),
+        "voted": [part["name"] for part in room["parts"] if part["id"] in review["votes"]],
+        "waiting": [part["name"] for part in room["parts"] if part["id"] not in review["votes"]],
+        "total": len(room["parts"]), "need": len(room["parts"]) // 2 + 1,
     }
 
 
@@ -213,10 +333,6 @@ def build_view(room, pid, provider):
     sk = STAGES[room["stageIdx"]]
     stage = room["stages"][sk]
     ps = me["st"][sk]
-    mode = stage_mode(room, sk)
-    fighter = mode == "fighter"
-    all_conds = [cond for part in room["parts"] for cond in _mine(part, sk)]
-    mine = _mine(me, sk)
     total = len(room["parts"])
     picked = room["picked"]
     issue = ps.get("inputConflict")
@@ -227,83 +343,54 @@ def build_view(room, pid, provider):
             "questionKeys": list(dict.fromkeys(a["key"] for a in issue["answers"])),
             "canChat": bool(issue["chatIndexes"]), "pending": issue["pending"],
         }
+    lessons = [display_names(item["text"], room["parts"]) for item in room["reflections"] if item["stage"] == sk]
 
     cur = {
         "key": sk, "label": STAGE_LABEL[sk], "phase": stage["phase"],
-        "autoFight": bool(stage.get("autoFight")),
+        "attempt": min(stage["attempt"] + 1, MAX_RETRIES), "maxAttempts": MAX_RETRIES, "lessons": lessons,
         "dest": picked["dest"]["name"] if picked.get("dest") else None,
         "stay": picked["stay"]["name"] if picked.get("stay") else None,
-        "preparing": not stage["questions"],      # 질문 설계 Agent가 질문지를 만드는 중
+        "preparing": not stage["questions"],      # planner가 질문을 만드는 중
         "error": stage["error"],                  # AI나 장소 API 호출이 실패했을 때: {step, message}
-        "judging": step_of(room) in ("supervisor", "find_compromise"),
-        "search": (stage["search"] or {}).get("step"),  # find → verify → done
         "questions": [] if ps["submitted"] or not stage["questions"] else stage["questions"],
         "my": {
             "method": ps["method"], "answers": dict(ps["answers"]), "chatDone": ps["chatDone"],
             "chat": [{"role": m["role"], "text": m["text"]} for m in ps["chat"]], "inputConflict": input_conflict,
             "conds": [{"id": cond["id"], "label": cond["label"], "level": cond["level"]} for cond in ps["conds"]],
-            "drafted": ps["drafted"], "submitted": ps["submitted"], "picks": ps["picks"], "intervened": ps["intervened"],
+            # 지난 시도에 냈던 조건: 그대로 둘지, 바꿀지, 뺄지 고른다
+            "kept": [{"id": cond["id"], "label": cond["label"], "level": cond["level"]} for cond in ps["kept"]],
+            "drafted": ps["drafted"], "submitted": ps["submitted"],
         },
         "counts": {"total": total, "submitted": sum(1 for part in room["parts"] if part["st"][sk]["submitted"]),
                    "cands": len(stage["pool"])},
+        # 내 대리인이 내 조건으로 조사하는 과정 (나에게만 보인다)
+        "research": {
+            "status": ps["research"]["status"], "log": list(ps["research"]["log"]),
+            "cands": [card_view(room, ident) for ident in ps["research"]["cands"] if ident in room["cands"]],
+            "step": (stage["research"] or {}).get("status"),
+            "agents": [{"name": part["name"], "me": part["id"] == pid, "status": part["st"][sk]["research"]["status"],
+                        "found": len(part["st"][sk]["research"]["cands"])} for part in room["parts"]],
+        },
     }
-
-    if stage["coord"]:
-        ask = stage["coord"]["asks"].get(pid)
-        cur["coord"] = {
-            "round": max(1, stage["coord"]["round"]), "max": 3, "status": stage["coord"]["status"],
-            # 질문은 본인에게만 보인다
-            "ask": {key: ask[key] for key in ("title", "desc", "keep", "accept")} if ask else None,
-        }
-
-    if stage["pick"]:
-        cur["pick"] = {
-            "cands": [{**cand_view(room, sk, ident, mine),
-                       "level": decisions.score_label(decisions.score(stage["matrix"], room["cands"][ident], all_conds))}
-                      for ident in stage["pick"]["cands"]],
-            "picked": sum(1 for part in room["parts"] if part["st"][sk]["picks"]), "total": total,
-        }
-
-    if stage["fight"]:
-        cur["fight"] = fight_view(room, me, sk)
-
-    if stage["phase"] == "relax":
-        relax = []
-        for cond in ps["conds"]:
-            if cond["level"] != "must":
-                continue
-            value = decisions.relax_value(stage["matrix"], stage["pool"], all_conds, cond)
-            relax.append({"id": cond["id"], "label": cond["label"],
-                          "loosen": limit_label({**cond["limit"], "value": value}) if value is not None else None})
-        cur["relax"] = {"round": stage["relax"]["round"], "answered": pid in stage["relax"]["answers"],
-                        "count": len(stage["relax"]["answers"]), "total": total, "mine": relax}
-
-    if stage["phase"] == "tie":
-        tie = stage["tie"]
-        cur["tie"] = {"cands": [cand_view(room, sk, ident, mine) for ident in tie["cands"]], "score": tie["score"],
-                      "myVote": tie["votes"].get(pid), "voted": len(tie["votes"]), "total": total,
-                      "method": tie["method"], "ranked": bool(stage["ranking"])}
-
-    if stage["phase"] == "nomatch":
-        cur["nomatch"] = {"near": [{"cand": cand_view(room, sk, near["id"], mine), "violated": near["violated"]}
-                                   for near in stage["nomatch"]["near"]]}
+    if stage["debate"]:
+        cur["debate"] = debate_view(room, me, sk)
+    if stage["phase"] == "review":
+        cur["review"] = review_view(room, me, sk)
 
     pending = next((key for key in STAGES if room["results"].get(key) and not me["st"][key]["ack"]), None)
     return {
         "ai": provider, "stamp": room["stamp"],  # stamp: 방이 바뀔 때마다 커진다. 화면은 더 오래된 응답을 버린다
         "room": {
             "id": room["id"], "title": room["title"], "deadline": room["deadline"], "origin": room["origin"],
-            "trip": trip_text(room["trip"]), "closed": room["closed"], "mode": mode, "stageIdx": room["stageIdx"],
+            "trip": trip_text(room["trip"]), "closed": room["closed"], "stageIdx": room["stageIdx"],
             "parts": [{"id": part["id"], "name": part["name"], "isHost": part["isHost"], "me": part["id"] == pid,
-                       "submitted": part["st"][sk]["submitted"],
-                       "ready": not fighter or stage.get("autoFight") or part["persona"]["set"]}
+                       "submitted": part["st"][sk]["submitted"], "ready": part["persona"]["set"]}
                       for part in room["parts"]],
         },
-        "me": {"id": me["id"], "name": me["name"], "isHost": me["isHost"], "wantFighter": me["wantFighter"],
-               "persona": dict(me["persona"]), "modeAck": me["modeAck"]},
-        "cur": cur, "pending": pending,
+        "me": {"id": me["id"], "name": me["name"], "isHost": me["isHost"], "persona": dict(me["persona"])},
+        "cur": cur, "pending": pending, "failed": failed_view(room),
         "finished": all(room["results"].get(key) and me["st"][key]["ack"] for key in STAGES),
-        # 방금 끝난 싸움: 결론을 확인하기 전까지 기록을 계속 볼 수 있다
-        "lastFight": fight_view(room, me, pending) if pending and room["stages"][pending]["fight"] else None,
+        # 방금 끝난 토론: 결과를 확인하기 전까지 기록을 계속 볼 수 있다
+        "lastDebate": debate_view(room, me, pending) if pending and room["stages"][pending]["debate"] else None,
         "results": {key: result_view(room, key, me) for key in STAGES if room["results"].get(key)},
     }

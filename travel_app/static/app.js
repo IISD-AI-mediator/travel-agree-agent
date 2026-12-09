@@ -113,7 +113,7 @@ function Steps({ view }) {
         return html`
           <div class=${`st${i === idx ? ' on' : ''}${done ? ' done' : ''}`}>
             <span class="n">${i + 1}</span>
-            <span class="v">${done && r.cand && !r.rankOnly ? r.cand.name : label}</span>
+            <span class="v">${done && r.cand ? r.cand.name : label}</span>
           </div>`;
       })}
     </nav>`;
@@ -156,7 +156,7 @@ function ErrorCard({ error, act }) {
   const [busy, setBusy] = useState(false);
   return html`
     <div class="errcard" role="alert">
-      <b>${error.step === "judge" ? "AI 판사의 판단을 받지 못했어요" : error.step === "questions" ? "질문을 준비하지 못했어요" : error.step === "search" ? "후보를 찾거나 검증하지 못했어요" : "대리인의 발언을 받지 못했어요"}</b>
+      <b>${error.step === "judge" ? "심판의 판단을 받지 못했어요" : error.step === "questions" ? "질문을 준비하지 못했어요" : error.step === "search" ? "후보를 찾거나 검증하지 못했어요" : "대리인의 발언을 받지 못했어요"}</b>
       <p>${error.message}</p>
       <button class="btn sm" disabled=${busy} onClick=${async () => { setBusy(true); await act("retry"); setBusy(false); }}>다시 시도</button>
     </div>`;
@@ -165,17 +165,18 @@ function ErrorCard({ error, act }) {
 function HelpSheet({ onClose }) {
   const steps = [
     ['방을 만들고 링크를 공유해요', '여행 이름, 출발지, 여행 날짜를 정해 초대해요. 목표 시간은 선택이에요.'],
-    ['내 Agent에게 의견을 알려줘요', '여행지, 숙소, 음식점 순서로 하나씩 물어봐요. 간단 질문형과 대화형 중 편한 방식을 골라요.'],
-    ['꼭 지킬 조건을 확인해요', 'Agent가 정리한 조건마다 꼭 지켜요 / 양보 가능해요를 골라요.'],
-    ['Agent들이 대신 조율해요', '실제 장소를 찾아 조건을 검증해요. 일반 모드는 추천 순위를 알려주고, 모두가 원한 파이터 모드는 대리인들이 싸워서 한 곳으로 정해요.'],
+    ['조건을 고르면서 중요도를 정해요', '여행지, 숙소, 음식점 순서로 하나씩 물어봐요. 답을 고르면서 꼭 지켜요 / 양보 가능해요를 함께 정해요.'],
+    ['내 대리인이 조사해요', '대리인이 내 조건으로 실제 장소를 찾는 과정을 내 화면에서 볼 수 있어요.'],
+    ['대리인들이 단체 대화방에서 토론해요', '한 명씩 짧게 말하고 서로의 말에 답해요. 끼어들고 싶으면 내 대리인에게 말해 주세요.'],
+    ['심판의 후보를 승인하거나 거부해요', '심판이 후보 3곳과 근거를 내요. 참여자의 절반을 넘게 승인한 곳으로 정해요.'],
   ];
   return html`
     <${Sheet} onClose=${onClose}>
       <div class="sheet-h"><h2>어떻게 쓰나요?</h2><button class="x" aria-label="닫기" onClick=${onClose}></button></div>
-      <p class="sub">Agent가 각자의 조건을 모아 여행 계획을 정해요.</p>
+      <p class="sub">대리인 Agent가 각자의 조건으로 토론해 여행 계획을 정해요.</p>
       ${steps.map(([t, d], i) => html`<div class="how"><span class="n">${i + 1}</span><div><b>${t}</b><span>${d}</span></div></div>`)}
       <div class="hr"></div>
-      <p class="note" style="margin-top:0">일반 모드에서는 개인 대화와 사유가 다른 참여자에게 보이지 않아요. 파이터 모드에서는 싸우는 중에 나온 조건이 모두에게 보여요.</p>
+      <p class="note" style="margin-top:0">조건을 입력하는 대화와 내 대리인의 조사 과정은 나에게만 보여요. 토론에 나온 조건과 발언은 모든 참여자에게 보여요.</p>
     <//>`;
 }
 
@@ -329,16 +330,15 @@ function Invite({ pub, onNext, toast }) {
 function Join({ pub, hostKey, onJoined }) {
   const [name, setName] = useState('');
   const [pw, setPw] = useState('');
-  const [want, setWant] = useState(null);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const [help, setHelp] = useState(false);
-  const ready = name.trim() && /^\d{4}$/.test(pw) && (want !== null || pub.closed);
+  const ready = name.trim() && /^\d{4}$/.test(pw);
   const go = async () => {
     if (!ready || busy) return;
     setBusy(true); setErr(null);
     try {
-      const r = await api('POST', `/api/rooms/${pub.id}/join`, { name, password: pw, wantFighter: want ?? undefined, hostKey });
+      const r = await api('POST', `/api/rooms/${pub.id}/join`, { name, password: pw, hostKey });
       onJoined(r.token);
     } catch (e) { setErr(e); setBusy(false); }
   };
@@ -359,14 +359,7 @@ function Join({ pub, hostKey, onJoined }) {
       ${err && !wrong && html`<p class="err">${err.message}</p>`}
       ${pub.closed
         ? html`<p class="note">입장이 마감된 방이에요. 이미 들어왔던 이름과 비밀번호로만 다시 들어올 수 있어요.</p>`
-        : html`
-          <span class="label">파이터 모드로 할까요?</span>
-          <p class="note" style="margin:-2px 0 10px">대리인 Agent들이 서로 싸우는 과정을 실시간으로 보여 줘요. 참여자 모두가 원할 때만 해요.</p>
-          <div class="seg" role="radiogroup" aria-label="파이터 모드">
-            <button class=${want === true ? 'on' : ''} role="radio" aria-checked=${want === true} onClick=${() => setWant(true)}>원해요</button>
-            <button class=${want === false ? 'on' : ''} role="radio" aria-checked=${want === false} onClick=${() => setWant(false)}>원하지 않아요</button>
-          </div>
-          <div class="notice">파이터 모드에서는 내 Agent에게 말한 내용이 다른 참여자에게 보일 수 있어요. 누가 무엇을 골랐는지는 공개되지 않아요.</div>`}
+        : html`<div class="notice">대리인들의 토론에 나온 조건과 발언은 모든 참여자에게 보여요. 조건을 입력하는 대화는 나에게만 보여요.</div>`}
     <//>`;
 }
 
@@ -381,7 +374,7 @@ function MethodSelect({ view, onPick, frame }) {
       <p class="sub">지금은 ${where}${cur.label}에 대한 의견만 받아요. 편한 방식을 직접 골라주세요.</p>
       <div style="margin-top:22px">
         <button class="opt" onClick=${() => onPick('quick')}>
-          <b>간단 질문형</b><span>Agent가 제안한 선택지로 답해요.</span><span>짧게 의견을 남기고 싶을 때 좋아요.</span>
+          <b>간단 질문형</b><span>한 화면에서 선택지를 고르면서 중요도를 정해요.</span><span>짧게 의견을 남기고 싶을 때 좋아요.</span>
         </button>
         <button class="opt" onClick=${() => onPick('chat')}>
           <b>대화형</b><span>내 Agent와 대화하며 정리해요.</span><span>상황이나 이유를 자세히 전할 수 있어요.</span>
@@ -469,13 +462,125 @@ function Quick({ view, act, frame, onBack, onDone, fromEnd, correction, onResolv
     <//>`;
 }
 
-function Composer({ placeholder, onSend, disabled, hint, retainOnFailure, describedBy }) {
+/** 한 화면에서 답을 고르면서 꼭 지켜요 / 양보 가능해요를 함께 정한다 */
+function LevelSeg({ value, onPick, drop }) {
+  return html`
+    <div class=${`lv${drop ? ' three' : ''}`} role="radiogroup">
+      <button class=${value === 'must' ? 'on' : ''} role="radio" aria-checked=${value === 'must'} onClick=${() => onPick('must')}>꼭 지켜요</button>
+      <button class=${value === 'flex' ? 'on' : ''} role="radio" aria-checked=${value === 'flex'} onClick=${() => onPick('flex')}>양보 가능해요</button>
+      ${drop && html`<button class=${value === null ? 'on' : ''} role="radio" aria-checked=${value === null} onClick=${() => onPick(null)}>뺄게요</button>`}
+    </div>`;
+}
+
+function FormQuestion({ q, n, a, set }) {
+  const [text, setText] = useState('');
+  const values = a?.values || [];
+  const customs = a?.customs || [];
+  const levels = a?.levels || {};
+  const none = !!a?.none;
+  const put = (next) => set({ values, customs, levels, ...next, none: false });
+  const tap = (o) => {
+    if (values.includes(o)) return put({ values: values.filter((x) => x !== o) });
+    return q.multi ? put({ values: [...values, o] }) : put({ values: [o], customs: [] });
+  };
+  const add = () => {
+    const t = text.trim();
+    if (!t) return;
+    setText('');
+    if (customs.includes(t) || values.includes(t)) return;
+    q.multi ? put({ customs: [...customs, t] }) : put({ values: [], customs: [t] });
+  };
+  const chosen = [...values, ...customs];
+  return html`
+    <section class="fq">
+      <div class="fq-h"><span class="n">${n}</span><h2>${q.q}</h2></div>
+      ${(q.hint || q.multi) && html`<p class="fq-s">${[q.hint, q.multi ? '여러 개를 골라도 돼요.' : ''].filter(Boolean).join(' ')}</p>`}
+      <div class="chips tightc">
+        ${q.options.map((o) => html`<button class=${`chip${values.includes(o) ? ' on' : ''}`} aria-pressed=${values.includes(o)} onClick=${() => tap(o)}>${o}</button>`)}
+        <button class=${`chip${none ? ' on' : ''}`} aria-pressed=${none} onClick=${() => set(none ? null : { none: true })}>${q.none}</button>
+      </div>
+      <div class="row addrow">
+        <input class="field" placeholder=${q.other} aria-label=${`${q.q} ${q.other}`} value=${text} maxlength="40"
+          onInput=${(e) => setText(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && !e.isComposing && add()} />
+        <button class="btn ghost auto" style="width:64px" disabled=${!text.trim()} onClick=${add}>추가</button>
+      </div>
+      ${chosen.length > 0 && html`
+        <div class="picked">
+          ${chosen.map((v) => html`
+            <div class="pk" key=${v}>
+              <div class="pk-l"><span>${v}</span>
+                ${customs.includes(v) && html`<button class="link" aria-label=${`${v} 지우기`} onClick=${() => put({ customs: customs.filter((x) => x !== v) })}>지우기</button>`}
+              </div>
+              <${LevelSeg} value=${levels[v]} onPick=${(level) => put({ levels: { ...levels, [v]: level } })} />
+            </div>`)}
+        </div>`}
+    </section>`;
+}
+
+function CondForm({ view, frame, onBack, onSend }) {
+  const { cur } = view;
+  const qs = cur.questions;
+  const [answers, setAnswers] = useState(() => {
+    const init = {};
+    for (const q of qs) if (cur.my.answers[q.key]) init[q.key] = cur.my.answers[q.key];
+    return init;
+  });
+  // 지난 시도에 냈던 조건: 그대로 두거나, 표시를 바꾸거나, 뺀다
+  const [kept, setKept] = useState(() => Object.fromEntries(cur.my.kept.map((c) => [c.id, c.level])));
+  const set = (key, value) => setAnswers((prev) => {
+    const next = { ...prev };
+    if (value) next[key] = value; else delete next[key];
+    return next;
+  });
+  const done = (a) => a && (a.none || [...(a.values || []), ...(a.customs || [])].length > 0);
+  const leveled = (a) => a.none || [...(a.values || []), ...(a.customs || [])].every((v) => a.levels?.[v]);
+  const answered = qs.filter((q) => done(answers[q.key])).length;
+  const unmarked = qs.filter((q) => done(answers[q.key]) && !leveled(answers[q.key])).length;
+  const ready = answered === qs.length && !unmarked;
+  const send = () => onSend({
+    answers: Object.fromEntries(qs.map((q) => {
+      const a = answers[q.key];
+      const picked = a.none ? [] : [...(a.values || []), ...(a.customs || [])];
+      return [q.key, a.none ? { none: true } : { values: a.values || [], customs: a.customs || [], levels: Object.fromEntries(picked.map((v) => [v, a.levels[v]])) }];
+    })),
+    kept: cur.my.kept.filter((c) => kept[c.id]).map((c) => ({ id: c.id, level: kept[c.id] })),
+  });
+  const where = cur.key !== 'dest' && cur.dest ? `${cur.dest} ` : '';
+  return html`
+    <${Frame} ...${frame} back=${onBack}
+      footer=${html`
+        <div class="left"><span>${answered < qs.length ? `질문 ${qs.length}개 중 ${answered}개 답했어요` : unmarked ? '고른 답마다 꼭 지켜요 / 양보 가능해요를 골라 주세요' : '모두 골랐어요'}</span></div>
+        <button class="btn" disabled=${!ready} onClick=${send}>조건 보내기</button>`}>
+      <div class="kicker">내 Agent · ${where}${cur.label}</div>
+      <h1>원하는 조건을 고르고${'\n'}얼마나 중요한지 알려주세요</h1>
+      <p class="sub">답을 고르면 바로 아래에서 ‘꼭 지켜요’와 ‘양보 가능해요’를 정할 수 있어요.</p>
+      ${cur.lessons.length > 0 && html`
+        <div class="notice col"><b>${cur.attempt}번째 시도예요</b>
+          <span>${cur.lessons[cur.lessons.length - 1]}</span></div>`}
+      ${cur.my.kept.length > 0 && html`
+        <section class="fq">
+          <div class="fq-h"><span class="n">↺</span><h2>지난번에 낸 조건</h2></div>
+          <p class="fq-s">그대로 둘지, 바꿀지, 뺄지 골라 주세요.</p>
+          <div class="picked">
+            ${cur.my.kept.map((c) => html`
+              <div class="pk" key=${c.id}>
+                <div class="pk-l"><span class=${kept[c.id] ? '' : 'gone'}>${c.label}</span></div>
+                <${LevelSeg} drop value=${kept[c.id] ?? null} onPick=${(level) => setKept({ ...kept, [c.id]: level })} />
+              </div>`)}
+          </div>
+        </section>`}
+      ${qs.map((q, i) => html`<${FormQuestion} key=${q.key} q=${q} n=${i + 1} a=${answers[q.key]} set=${(v) => set(q.key, v)} />`)}
+      <p class="note">꼭 지켜요: 대리인이 끝까지 지키는 조건 · 양보 가능해요: 다른 사람의 조건과 부딪히면 양보할 수 있는 조건</p>
+    <//>`;
+}
+
+function Composer({ placeholder, onSend, disabled, hint, retainOnFailure, describedBy, onTyping }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const go = async () => {
     const t = text.trim();
     if (!t || busy || disabled) return;
-    setBusy(true); setText('');
+    setBusy(true); setText(''); onTyping?.(false);
     try {
       if (await onSend(t) === false && retainOnFailure) setText((current) => current || t);
     } finally { setBusy(false); }
@@ -484,7 +589,7 @@ function Composer({ placeholder, onSend, disabled, hint, retainOnFailure, descri
     ${hint}
     <div class="composer">
       <input class="field" placeholder=${placeholder} aria-label=${placeholder} aria-describedby=${describedBy} value=${text} maxlength="200" disabled=${disabled}
-        onInput=${(e) => setText(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && !e.isComposing && go()} />
+        onInput=${(e) => { setText(e.target.value); onTyping?.(!!e.target.value.trim()); }} onKeyDown=${(e) => e.key === 'Enter' && !e.isComposing && go()} />
       <button class="send" aria-label="보내기" disabled=${!text.trim() || busy || disabled} onClick=${go}></button>
     </div>`;
 }
@@ -625,47 +730,30 @@ function InputFlow({ view, act, frame }) {
   const stage = cur.key;
   const [step, setStep] = useState(() => (my.drafted ? 'confirm' : my.method || 'method'));
   const [busy, setBusy] = useState(false);
-  const [fromEnd, setFromEnd] = useState(false);
   const done = async () => { setBusy(true); const ok = await act('summarize', { stage }); setBusy(false); if (ok) setStep('confirm'); };
+  // 한 화면 입력: 답과 중요도를 함께 보낸다. 모두 표시됐으면 확인 화면 없이 바로 제출된다
+  const sendForm = async (body) => { setBusy(true); const ok = await act('form', { stage, ...body }); setBusy(false); if (ok) setStep('confirm'); };
   const more = async () => { if (await act('more', { stage })) setStep('chat'); };
-  const choose = async (method) => { setFromEnd(false); if (await act('method', { stage, method })) setStep(method); };
+  const choose = async (method) => { if (await act('method', { stage, method })) setStep(method); };
   const s = step === 'confirm' && !my.drafted ? (my.method || 'method') : step;
   if (cur.preparing) {
-    // 질문 설계 Agent가 이 단계의 질문지를 만드는 중
+    // planner가 이 항목의 질문을 만드는 중
     return html`<${Frame} ...${frame}><div class="center">
-      ${cur.error ? html`<${ErrorCard} error=${cur.error} act=${act} />` : html`<div class="spin"></div><p class="sub">Agent가 ${cur.label} 질문을 준비하고 있어요.</p>`}
+      ${cur.error ? html`<${ErrorCard} error=${cur.error} act=${act} />` : html`<div class="spin"></div><p class="sub">${cur.attempt > 1 ? `지난 시도를 돌아보고 ${cur.label} 질문을 다시 준비하고 있어요.` : `Agent가 ${cur.label} 질문을 준비하고 있어요.`}</p>`}
     </div><//>`;
   }
   if (busy) return html`<${Frame} ...${frame}><div class="center"><div class="spin"></div><p class="sub">Agent가 조건을 정리하고 있어요.</p></div><//>`;
   if (my.inputConflict) return html`<${CorrectInput} key=${my.inputConflict.id} view=${view} act=${act} frame=${frame} onDone=${done} />`;
   if (s === 'confirm') {
     return html`<${Confirm} view=${view} act=${act} frame=${frame} onMore=${more}
-      onBack=${() => { setFromEnd(true); setStep(my.chat.length ? 'chat' : 'quick'); }} />`;
+      onBack=${() => setStep(my.chat.length ? 'chat' : 'quick')} />`;
   }
-  if (s === 'quick') return html`<${Quick} view=${view} act=${act} frame=${frame} fromEnd=${fromEnd} onBack=${() => setStep('method')} onDone=${done} />`;
+  if (s === 'quick') return html`<${CondForm} view=${view} frame=${frame} onBack=${() => setStep('method')} onSend=${sendForm} />`;
   if (s === 'chat') return html`<${Chat} view=${view} act=${act} frame=${frame} onBack=${() => setStep('method')} onDone=${done} />`;
   return html`<${MethodSelect} view=${view} frame=${frame} onPick=${choose} />`;
 }
 
-/* ---------- 모드 안내 · 대리인 설정 ---------- */
-
-function ModeNotice({ view, act }) {
-  const fighter = view.room.mode === 'fighter';
-  const title = view.cur.autoFight ? '조건이 충돌해 파이터 모드로 전환했어요'
-    : fighter ? '모두가 원해서 파이터 모드로 진행해요' : '일반 모드로 진행해요';
-  return html`
-    <${Sheet} mid>
-      <div class="mini"><b>진행 방식</b><span class=${`tag${fighter ? '' : ' soft'}`}>${fighter ? '파이터 모드' : '일반 모드'}</span></div>
-      <h2 style="margin-top:10px">${title}</h2>
-      <p class="sub">${fighter
-        ? '대리인 Agent들이 서로 싸우는 과정을 실시간으로 볼 수 있어요. 싸우는 중에 나온 조건은 모든 참여자에게 보여요.'
-        : 'Agent들이 뒤에서 조건을 맞춰 보고, 조율이 끝나면 추천 순위를 알려드려요. 개인 대화와 사유는 다른 참여자에게 보이지 않아요.'}</p>
-      <p class="note">${view.cur.autoFight ? '자동 전환은 이 단계에 적용돼요.' : fighter
-        ? '여행지, 숙소, 음식점 세 단계에 모두 적용돼요.'
-        : '조건이 충돌하면 해당 단계에서 대리인들이 제출된 조건을 공개 토론해요.'}</p>
-      <div class="actions"><button class="btn" onClick=${() => act('ackMode')}>확인</button></div>
-    <//>`;
-}
+/* ---------- 대리인 설정 ---------- */
 
 function Range({ title, desc, lo, hi, value, onInput }) {
   return html`
@@ -696,8 +784,8 @@ function Persona({ view, act, frame, onClose }) {
   return html`
     <${Frame} ...${frame} back=${onClose} footer=${html`<button class="btn" onClick=${save}>이 설정으로 하기</button>`}>
       <div class="kicker">대리인 Agent 설정</div>
-      <h1>내 대리인은${'\n'}어떻게 싸울까요?</h1>
-      <div class="notice">주장 강도와 말투는 대리인의 발언에 반영돼요. AI 판사는 대화와 조건을 함께 검토해 조율하며, 꼭 지켜요 조건을 위반한 후보는 선택하지 않아요. 말투는 숫자로 고르거나 글로 직접 쓸 수 있어요.</div>
+      <h1>내 대리인은${'\n'}어떻게 말할까요?</h1>
+      <div class="notice">주장 강도와 말투는 토론에서 대리인의 말에 반영돼요. 심판은 말투나 강도가 아니라 검증된 조건으로 후보를 골라요. 말투는 숫자로 고르거나 글로 직접 쓸 수 있어요.</div>
       <${Range} title="주장 강도" desc="의견을 얼마나 강하게 내는가" lo="약하게" hi="강하게" value=${intensity} onInput=${setI} />
       <${Range} title="말투" desc="어떤 말투로 말하는가" lo="공손하고 부드럽게" hi="거칠고 직설적으로" value=${tone} onInput=${setT} />
       <label class="label" for="style">말투 직접 쓰기 · 선택</label>
@@ -711,11 +799,11 @@ function Persona({ view, act, frame, onClose }) {
         </div>
         ${sample && !busy && (sample.intensity !== intensity || sample.tone !== tone || sample.style !== typed) && html`<p class="note" style="margin-top:8px">위 발언은 주장 강도 ${sample.intensity} · 말투 ${sample.style ? `“${sample.style}”` : sample.tone}일 때예요.</p>`}
       </div>
-      <p class="note">한 번 정하면 다음 단계에도 유지되고, 단계마다 바꿀 수 있어요.</p>
+      <p class="note">한 번 정하면 다음 항목에도 유지돼요. 토론 중에는 대리인에게 말해서 바꿀 수 있어요.</p>
     <//>`;
 }
 
-/* ---------- 대기 · 05 일반 모드 조율 ---------- */
+/* ---------- 대기 ---------- */
 
 function MyCondsSheet({ view, onClose }) {
   const conds = view.cur.my.conds;
@@ -742,11 +830,9 @@ function Waiting({ view, act, frame, toast, onPersona }) {
   const { room, cur, me } = view;
   const [sheet, setSheet] = useState(null);
   const link = `${location.origin}/r/${room.id}`;
-  const fighter = room.mode === 'fighter';
-  const modeText = !room.closed ? '입장 마감 후 결정' : fighter ? '파이터 모드' : '일반 모드';
   const waitingFor = !room.closed
-    ? (me.isHost ? '모두 들어왔으면 입장을 마감해 주세요. 마감하면 진행 방식이 정해져요.' : '방을 만든 사람이 입장을 마감하면 진행 방식이 정해져요.')
-    : '모두 조건을 보내면 Agent가 조율을 시작해요.';
+    ? (me.isHost ? '모두 들어왔으면 입장을 마감해 주세요. 마감하고 모두 조건을 보내면 대리인들이 조사를 시작해요.' : '방을 만든 사람이 입장을 마감하고 모두 조건을 보내면 대리인들이 조사를 시작해요.')
+    : '모두 조건을 보내면 대리인들이 조사를 시작해요.';
   return html`
     <${Frame} ...${frame}
       overlay=${sheet === 'conds' ? html`<${MyCondsSheet} view=${view} onClose=${() => setSheet(null)} />`
@@ -755,14 +841,14 @@ function Waiting({ view, act, frame, toast, onPersona }) {
         ${me.isHost && !room.closed && html`<button class="btn" disabled=${room.parts.length < 2} onClick=${() => act('close')}>입장 마감하기</button>`}
         <div class="row">
           <button class="btn ghost" onClick=${() => setSheet('conds')}>내 조건 보기</button>
-          ${fighter && html`<button class="btn ghost" onClick=${onPersona}>대리인 설정</button>`}
+          <button class="btn ghost" onClick=${onPersona}>대리인 설정</button>
         </div>`}>
       <h1>다른 참여자를${'\n'}기다리고 있어요</h1>
       <p class="sub">${waitingFor}</p>
       <div class="card" style="margin-top:22px">
         <div class="rw"><span class="k">참여자</span><span class="v">${room.parts.length}명${room.closed ? ' · 입장 마감' : ''}</span></div>
         <div class="rw"><span class="k">${cur.label} 의견 제출</span><span class="v">${cur.counts.total}명 중 ${cur.counts.submitted}명 제출</span></div>
-        <div class="rw"><span class="k">진행 방식</span><span class="v">${modeText}</span></div>
+        ${cur.attempt > 1 && html`<div class="rw"><span class="k">시도</span><span class="v">${cur.attempt}번째 · 최대 ${cur.maxAttempts}번</span></div>`}
       </div>
       <div class="people">
         ${room.parts.map((p) => html`
@@ -784,52 +870,52 @@ function Waiting({ view, act, frame, toast, onPersona }) {
     <//>`;
 }
 
-function AskModal({ ask, act, onClose }) {
-  const [accept, setAccept] = useState(false);
-  return html`
-    <${Sheet} mid onClose=${onClose}>
-      <div class="mini"><b>내 Agent의 질문</b><span class="lock" style="margin:0">나에게만 보여요</span></div>
-      <h2 style="margin-top:10px">${ask.title}</h2>
-      <p class="sub" style="margin-bottom:14px">${ask.desc}</p>
-      <button class=${`choice${!accept ? ' on' : ''}`} onClick=${() => setAccept(false)}><span class="l">기존 조건 유지</span><span class="r">${ask.keep}</span><span class="radio"></span></button>
-      <button class=${`choice${accept ? ' on' : ''}`} onClick=${() => setAccept(true)}><span class="l">제안 수락</span><span class="r">${ask.accept}</span><span class="radio"></span></button>
-      <div class="actions">
-        <button class="btn ghost auto" style="width:84px" onClick=${onClose}>이전</button>
-        <button class="btn" onClick=${() => act('askAnswer', { accept })}>답변 보내기</button>
-      </div>
-    <//>`;
+/* ---------- 장소 카드: 사진 · 지도 미리보기 ---------- */
+
+/** OpenStreetMap 타일 한 장과 그 안에서의 위치 */
+function tileOf(loc, z) {
+  const n = 2 ** z;
+  const x = ((loc.lng + 180) / 360) * n;
+  const r = (loc.lat * Math.PI) / 180;
+  const y = ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n;
+  return { src: `https://tile.openstreetmap.org/${z}/${Math.floor(x)}/${Math.floor(y)}.png`, fx: (x % 1) * 100, fy: (y % 1) * 100 };
 }
 
-function Coord({ view, act, frame }) {
-  const { cur } = view;
-  const co = cur.coord;
-  const searching = cur.phase === 'search';
-  const [sheet, setSheet] = useState(null);
-  const askKey = co.ask ? `${co.ask.title}${co.ask.keep}` : '';
-  useEffect(() => { setSheet(co.ask ? 'ask' : (s) => (s === 'ask' ? null : s)); }, [askKey]);
-  const overlay = sheet === 'conds' ? html`<${MyCondsSheet} view=${view} onClose=${() => setSheet(null)} />`
-    : sheet === 'ask' && co.ask ? html`<${AskModal} ask=${co.ask} act=${act} onClose=${() => setSheet(null)} />` : null;
+function MapThumb({ loc, wide, label }) {
+  const [bad, setBad] = useState(false);
+  const t = useMemo(() => tileOf(loc, wide ? 9 : 14), [loc.lat, loc.lng, wide]);
+  if (bad) return null;
   return html`
-    <${Frame} ...${frame} overlay=${overlay} footer=${html`<button class="btn ghost" onClick=${() => setSheet('conds')}>내 조건 보기</button>`}>
-      <h1>${cur.judging ? 'AI 판사가 검토 중이에요' : 'Agent가 조율 중이에요'}</h1>
-      <p class="sub">조건과 선호를 모아 추천 후보를 비교하고 있어요.</p>
-      <div class="card" style="margin-top:22px">
-        <div class="rw"><span class="k">Agent 조율</span><span class="v">${co.round}회차 · 최대 ${co.max}회</span></div>
-        <div class="rw"><span class="k">의견 제출</span><span class="v">${cur.counts.total}명 중 ${cur.counts.submitted}명 제출</span></div>
-        <div class="rw"><span class="k">추천 후보</span><span class="v">${searching ? (cur.search === 'verify' ? `${cur.counts.cands}곳 검증 중` : '탐색 중') : co.status === 'ask' ? '추가 질문 중' : `${cur.counts.cands}곳 비교 중`}</span></div>
-      </div>
-      ${cur.error && html`<${ErrorCard} error=${cur.error} act=${act} />`}
-      ${co.ask && html`
-        <div class="card" style="margin-top:14px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px">
-          <div><b style="font-size:14px">Agent의 추가 질문</b><div style="font-size:13.5px;color:var(--ink-2);margin-top:4px">${co.ask.title}</div></div>
-          <button class="btn ghost sm" onClick=${() => setSheet('ask')}>질문 보기</button>
+    <div class="map" role="img" aria-label=${`${label} 지도 미리보기`}>
+      <img src=${t.src} alt="" loading="lazy" referrerpolicy="origin" onError=${() => setBad(true)} />
+      <i style=${`left:${t.fx}%;top:${t.fy}%`}></i>
+      <small>© OpenStreetMap</small>
+    </div>`;
+}
+
+function PlaceCard({ card, onDetail }) {
+  const [bad, setBad] = useState(false);
+  const photo = card.image && !bad;
+  return html`
+    <div class="place">
+      ${(photo || card.location) && html`
+        <div class=${`media${photo && card.location ? ' two' : ''}`}>
+          ${photo && html`<img class="ph" src=${card.image} alt=${`${card.name} 사진`} loading="lazy" referrerpolicy="no-referrer" onError=${() => setBad(true)} />`}
+          ${card.location && html`<${MapThumb} loc=${card.location} wide=${card.stage === 'dest'} label=${card.name} />`}
         </div>`}
-      ${co.status === 'ask' && !co.ask && html`<p class="note">다른 참여자가 Agent의 추가 질문에 답하고 있어요.</p>`}
-      ${co.status !== 'ask' && !cur.error && html`<div class="status"><div class="spin"></div>${cur.judging ? 'AI 판사가 조건과 검증 근거를 검토하고 있어요.' : !searching ? '검증 결과로 후보를 비교하고 있어요.' : cur.search === 'verify' ? '실제 장소 정보로 각 조건을 검증하고 있어요.' : '조건에 맞는 실제 장소를 찾고 있어요.'}</div>`}
-    <//>`;
+      <div class="meta">
+        <b>${card.name}</b>
+        ${card.sub && html`<span>${card.sub}</span>`}
+        <div class="ln2">
+          <small>${card.by?.length ? `${card.by.join(', ')}의 대리인이 조사 · ` : ''}${card.src}</small>
+          <span class="links">
+            ${onDetail && html`<button class="link" onClick=${onDetail}>상세</button>`}
+            ${card.mapsUri && html`<a class="link" href=${card.mapsUri} target="_blank" rel="noopener">지도</a>`}
+          </span>
+        </div>
+      </div>
+    </div>`;
 }
-
-/* ---------- 06 후보 선택 · 추천 순위 ---------- */
 
 function DetailSheet({ cand, kicker, why, onClose }) {
   return html`
@@ -837,59 +923,35 @@ function DetailSheet({ cand, kicker, why, onClose }) {
       <div class="sheet-h"><div class="kicker" style="margin:0">${kicker}</div><button class="x" aria-label="닫기" onClick=${onClose}></button></div>
       <h2>${cand.name}</h2>
       <p class="sub">${cand.blurb || cand.sub}</p>
+      <div style="margin-top:12px"><${PlaceCard} card=${cand} /></div>
       <div class="hr"></div>
       <${Facts} cand=${cand} />
-      ${why && html`<div class="hr"></div><div class="sec">Agent의 추천 이유</div><p style="font-size:14.5px">${why}</p>`}
-    <//>`;
-}
-
-function Pick({ view, act, frame }) {
-  const { cur } = view;
-  const [sel, setSel] = useState([]);
-  const [detail, setDetail] = useState(null);
-  const toggle = (id) => setSel(sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]);
-  if (cur.my.picks) {
-    return html`
-      <${Frame} ...${frame}>
-        <h1>다른 참여자의 선택을${'\n'}기다리고 있어요</h1>
-        <p class="sub">모두 고르면 Agent가 추천 순위를 정리해요.</p>
-        <div class="card" style="margin-top:22px">
-          <div class="rw"><span class="k">후보 선택</span><span class="v">${cur.pick.total}명 중 ${cur.pick.picked}명 선택</span></div>
-          <div class="rw"><span class="k">내가 고른 곳</span><span class="v">${cur.pick.cands.filter((c) => cur.my.picks.includes(c.id)).map((c) => c.name).join(', ')}</span></div>
-        </div>
-      <//>`;
-  }
-  return html`
-    <${Frame} ...${frame}
-      overlay=${detail && html`<${DetailSheet} cand=${detail} kicker="Agent 추천 후보" why=${`꼭 지켜요 조건을 위반하지 않은 후보예요. 조건 일치도는 ${detail.level}이에요.`} onClose=${() => setDetail(null)} />`}
-      footer=${html`<button class="btn" disabled=${!sel.length} onClick=${() => act('picks', { ids: sel })}>선택 보내기</button>`}>
-      <h1>괜찮은 곳을 골라주세요</h1>
-      <p class="sub">AI 판사가 검토한 추천 후보 중 여러 곳을 골라도 돼요.</p>
-      <div style="margin-top:20px">
-        ${cur.pick.cands.map((c) => html`
-          <div class=${`cand${sel.includes(c.id) ? ' on' : ''}`} role="checkbox" aria-checked=${sel.includes(c.id)} tabindex="0"
-            onClick=${() => toggle(c.id)} onKeyDown=${(e) => (e.key === ' ' || e.key === 'Enter') && (e.preventDefault(), toggle(c.id))}>
-            <div class="t"><b>${c.name}</b><small>${c.sub}</small>
-              <button class="link" style="font-size:13px;margin-top:6px" onClick=${(e) => { e.stopPropagation(); setDetail(c); }}>상세 보기</button>
-            </div>
-            <span class="box"></span>
-          </div>`)}
-      </div>
-      <p class="note">꼭 지켜요 조건을 위반하지 않은 후보예요. 실제 장소 정보로 검증했고, 근거는 상세 보기에 있어요.</p>
+      ${why && html`<div class="hr"></div><div class="sec">심판의 이유</div><p style="font-size:14.5px">${why}</p>`}
     <//>`;
 }
 
 /** 대화와 결과에서 같은 순서로 표시: 결론 → 이유 → 확인할 점. 문자열은 HTML로 해석하지 않는다. */
-function JudgeExplanation({ explanation, evidence = [], chat = false }) {
+function JudgeExplanation({ explanation, chat = false }) {
   if (!explanation) return null;
   return html`
-    <section class=${`judge-card${chat ? ' judge-chat' : ''}`} aria-label="AI 판사의 판단">
-      <div class="judge-label">AI 판사 · 결론</div>
+    <section class=${`judge-card${chat ? ' judge-chat' : ''}`} aria-label="심판의 판단">
+      <div class="judge-label">심판 · 결론</div>
       <p class="judge-summary">${explanation.summary}</p>
       ${explanation.reasons?.length > 0 && html`
         <div class="judge-section">
           <h3>핵심 이유</h3>
           <ul>${explanation.reasons.map((reason, i) => html`<li key=${i}>${reason}</li>`)}</ul>
+        </div>`}
+      ${explanation.method && html`
+        <div class="judge-section">
+          <h3>절충 방식</h3>
+          <p class="judge-method">${explanation.method}</p>
+        </div>`}
+      ${explanation.deals?.length > 0 && html`
+        <div class="judge-section">
+          <h3>누가 무엇을 내려놓고, 무엇을 얻나요</h3>
+          <ul class="deals">${explanation.deals.map((deal, i) => html`
+            <li key=${i}><b>${deal.who}</b><span class="give">‘${deal.gives}’ 내려놓기</span><span class="get">→ ${deal.gets}</span></li>`)}</ul>
         </div>`}
       ${explanation.checks?.length > 0 && html`
         <div class="judge-section judge-checks">
@@ -901,250 +963,301 @@ function JudgeExplanation({ explanation, evidence = [], chat = false }) {
           <summary>전체 설명 보기</summary>
           ${explanation.details.map((paragraph, i) => html`<p key=${i}>${paragraph}</p>`)}
         </details>`}
-      ${evidence.length > 0 && html`
-        <details class="judge-details">
-          <summary>검증 근거 ${evidence.length}개 보기</summary>
-          <div class="judge-evidence">${evidence.map((e, i) => html`
-            <div key=${i}><b>${e.candidate} · ${e.condition}</b><span>${CHECK[e.status]?.[0] || '미확인'}${e.basis ? ` — ${e.basis}` : ''}</span></div>`)}
-          </div>
-        </details>`}
     </section>`;
 }
 
-const HOW = {
-  rank: null,
-  fight: (r) => r.judge ? r.judge.rationale : `꼭 지켜요 조건을 위반하지 않았고, 조건 일치도가 가장 높아요${r.score ? ` (${r.score.s}/${r.score.t})` : ''}.`,
-  random: (r) => `${(r.tied || []).join(', ')}의 조건 일치도가 같아서, 투표 결과에 따라 무작위로 골랐어요.`,
-  talk: (r) => `${(r.tied || []).join(', ')}의 조건 일치도가 같아서, 직접 이야기해서 정했어요.`,
-  nomatch: () => '조건이 모두 맞는 곳이 없어서, 가장 가까운 후보 중에 직접 이야기해서 정했어요.',
-};
+/* ---------- 심판의 후보와 근거 ---------- */
+
+const LEVEL = { must: '꼭 지켜요', flex: '양보 가능해요' };
+
+function Cites({ title, items, kind }) {
+  if (!items.length) return null;
+  return html`
+    <div class=${`cites ${kind}`}>
+      <h4>${title} <span>${items.length}</span></h4>
+      ${items.map((c, i) => html`
+        <div class="ci" key=${i}>
+          <span class="mark" aria-hidden="true">${kind === 'ok' ? '✓' : c.status === 'unknown' ? '?' : '△'}</span>
+          <div>
+            <b>${c.label}</b><small class="own">${c.owners.join(', ')} · ${LEVEL[c.level]}</small>
+            ${c.how ? html`<small>${c.how}</small>` : c.basis && html`<small>${c.basis}</small>`}
+          </div>
+        </div>`)}
+    </div>`;
+}
+
+/** 후보 한 곳: 왜 이 순위인지 → 반영한 조건 → 절충한 점. 긴 글 대신 항목으로 나눠 보여 준다 */
+function RankCard({ row, total, vote, onVote, onDetail, open }) {
+  const [show, setShow] = useState(open);
+  const n = row.reflected.length + row.conceded.length;
+  return html`
+    <div class=${`rank${vote === true ? ' v-yes' : vote === false ? ' v-no' : ''}`}>
+      <div class="hd"><span class="no">${row.rank}</span><b>${row.cand.name}</b>
+        ${row.approvals != null && html`<span class="ap">${total}명 중 ${row.approvals}명 승인</span>`}</div>
+      <${PlaceCard} card=${row.cand} onDetail=${onDetail} />
+      <p class="why"><span>왜 ${row.rank}순위인가요</span>${row.why}</p>
+      ${row.people?.length > 0 && html`
+        <div class="sat" aria-label="사람별 만족도">
+          ${row.people.map((p) => html`
+            <div class="srow" key=${p.name}>
+              <span class="nm">${p.name}</span>
+              <span class="bar"><i style=${`width:${p.score}%`}></i></span>
+              <span class="num">${p.must[1] ? `꼭 ${p.must[0]}/${p.must[1]}` : ''}${p.must[1] && p.flex[1] ? ' · ' : ''}${p.flex[1] ? `양보 ${p.flex[0]}/${p.flex[1]}` : ''}${!p.must[1] && !p.flex[1] ? '조건 없음' : ''}</span>
+            </div>`)}
+        </div>`}
+      ${n > 0 && html`
+        <button class="fold" aria-expanded=${show} onClick=${() => setShow(!show)}>
+          <span>반영한 조건 ${row.reflected.length}개${row.conceded.length ? ` · 절충한 점 ${row.conceded.length}개` : ''}</span><i>${show ? '접기' : '펼치기'}</i>
+        </button>
+        ${show && html`
+          <${Cites} title="반영한 조건" kind="ok" items=${row.reflected} />
+          <${Cites} title="절충한 점" kind="give" items=${row.conceded} />`}`}
+      ${onVote && html`
+        <div class="vote" role="radiogroup" aria-label=${`${row.cand.name} 승인 또는 거부`}>
+          <button class=${vote === true ? 'on' : ''} role="radio" aria-checked=${vote === true} onClick=${() => onVote(true)}>승인하기</button>
+          <button class=${vote === false ? 'on' : ''} role="radio" aria-checked=${vote === false} onClick=${() => onVote(false)}>거부하기</button>
+        </div>`}
+    </div>`;
+}
+
+/* ---------- 승인 / 거부 (HITL ②) ---------- */
+
+function Review({ view, act, frame, onChat }) {
+  const { cur } = view;
+  const rv = cur.review;
+  const [votes, setVotes] = useState(rv.myVotes || {});
+  const [reason, setReason] = useState(rv.myReason || '');
+  const [detail, setDetail] = useState(null);
+  const [edit, setEdit] = useState(!rv.myVotes);
+  const [busy, setBusy] = useState(false);
+  const all = rv.ranking.every((r) => typeof votes[r.cand.id] === 'boolean');
+  const anyNo = rv.ranking.some((r) => votes[r.cand.id] === false);
+  const send = async () => { setBusy(true); if (await act('vote', { votes, reason })) setEdit(false); setBusy(false); };
+  const overlay = detail && html`<${DetailSheet} cand=${detail.cand} kicker=${`심판 추천 ${detail.rank}순위`} why=${detail.why} onClose=${() => setDetail(null)} />`;
+  const canTalk = cur.debate?.canIntervene;
+  return html`
+    <${Frame} ...${frame} overlay=${overlay}
+      footer=${edit
+        ? html`<button class="btn" disabled=${!all || busy} onClick=${send}>${rv.myVotes ? '다시 보내기' : '승인 / 거부 보내기'}</button>
+            <button class="btn ghost" onClick=${onChat}>${canTalk ? '대화로 돌아가 대리인에게 말하기' : '대화 다시 보기'}</button>`
+        : html`<div class="row"><button class="btn ghost" onClick=${() => setEdit(true)}>내 선택 바꾸기</button>
+            <button class="btn ghost" onClick=${onChat}>대화 보기</button></div>`}>
+      <div class="kicker">${cur.label} · 심판의 후보</div>
+      <h1>${edit ? `후보 ${rv.ranking.length}곳을 보고${'\n'}승인 또는 거부해 주세요` : `다른 참여자를${'\n'}기다리고 있어요`}</h1>
+      <p class="sub">${rv.total}명 중 ${rv.need}명 이상이 승인한 후보가 있으면 그곳으로 정해요. 없으면 이유를 돌아보고 다시 계획해요.</p>
+      ${!edit && html`
+        <div class="card" style="margin-top:16px">
+          <div class="rw"><span class="k">보낸 사람</span><span class="v">${rv.voted.join(', ') || '없음'}</span></div>
+          <div class="rw"><span class="k">기다리는 사람</span><span class="v">${rv.waiting.join(', ') || '없음'}</span></div>
+        </div>`}
+      <${JudgeExplanation} explanation=${rv.judge} />
+      ${rv.ranking.map((row) => html`
+        <${RankCard} key=${row.cand.id} row=${row} total=${rv.total} open=${row.rank === 1}
+          vote=${votes[row.cand.id]} onVote=${edit ? (v) => setVotes({ ...votes, [row.cand.id]: v }) : null}
+          onDetail=${() => setDetail(row)} />`)}
+      ${edit && anyNo && html`
+        <label class="label" for="why-no">거부한 이유 · 선택</label>
+        <input id="why-no" class="field" maxlength="200" placeholder="예) 예산을 너무 넘겨요" value=${reason} onInput=${(e) => setReason(e.target.value)} />
+        <p class="note">다시 계획할 때 이 이유를 반영해요.</p>`}
+      ${canTalk && edit && html`<p class="note">조건을 잘못 알아들었거나 생각이 바뀌었다면, 대화로 돌아가 대리인에게 말해 주세요. 토론을 다시 열어요.</p>`}
+    <//>`;
+}
+
+/* ---------- 결과: 확정된 곳과 그 근거 ---------- */
 
 function Result({ view, act, frame }) {
   const r = view.results[view.pending];
   const [detail, setDetail] = useState(null);
   const nextLabel = r.next ? `${r.next} 정하기` : '여행 계획 보기';
-  const footer = html`<button class="btn" onClick=${() => act('ack', { stage: r.key })}>${nextLabel}</button>`;
-  const why = HOW[r.how]?.(r);
-  // 꼭 지켜요 조건인데 데이터로 확인하지 못한 것: 통과로 치지 않고, 직접 확인하도록 알린다
-  const unknown = !r.rankOnly && r.unknown.length > 0 && html`
-    <div class="notice">${r.unknown.map((u) => `‘${u}’`).join(', ')} 조건은 검색 자료에서 확인하지 못했어요. 예약하기 전에 직접 확인해 주세요.</div>`;
-  const overlay = detail && html`<${DetailSheet} cand=${detail.cand} kicker=${detail.kicker} why=${detail.why} onClose=${() => setDetail(null)} />`;
-
-  if (r.recommendations?.length) {
-    return html`
-      <${Frame} ...${frame} overlay=${overlay} footer=${footer}>
-        <div class="kicker">${r.label} · 파이터 모드</div>
-        <h1>AI 판사 추천 ${r.recommendations.length}곳</h1>
-        ${r.judge?.explanation
-          ? html`<${JudgeExplanation} explanation=${r.judge.explanation} evidence=${r.judge.evidence} />`
-          : why && html`<p class="sub">${why}</p>`}
-        ${r.next && html`<div class="banner"><b>${josa(r.cand.name, '으로/로')} ${josa(r.next, '을/를')} 정해요</b><span>판사의 1순위를 기준으로 다음 단계를 진행해요.</span></div>`}
-        ${r.recommendations.map((item, i) => html`
-          <div class="rank" key=${item.cand.id}>
-            <div class="hd"><span class="no">${i + 1}</span><b>${item.cand.name}</b></div>
-            <div class="ln"><span>${item.cand.sub}</span>
-              <button class="link" onClick=${() => setDetail({ cand: item.cand, kicker: `AI 판사 추천 ${i + 1}위` })}>상세 보기</button>
-            </div>
-            ${item.violated.length > 0 && html`<p class="note">맞추지 못한 필수조건 · ${item.violated.join(', ')}</p>`}
-            ${item.unknown.length > 0 && html`<p class="note">미확인 필수조건 · ${item.unknown.join(', ')}</p>`}
-          </div>`)}
-      <//>`;
-  }
-
-  if (r.ranking) {
-    return html`
-      <${Frame} ...${frame} overlay=${overlay} footer=${footer}>
-        <h1>Agent 추천 순위</h1>
-        <p class="sub">참여자 선택과 조건 일치도를 함께 정리했어요.</p>
-        ${!r.rankOnly && html`<div class="banner"><b>${josa(r.cand.name, '으로/로')} ${josa(r.next, '을/를')} 정해요</b><span>${why || '선택 수가 가장 많은 후보를 기준으로 다음 단계를 진행해요.'}</span></div>`}
-        ${unknown}
-        <div style=${r.rankOnly ? 'margin-top:20px' : 'margin-top:14px'}>
-          ${r.ranking.map((x) => html`
-            <div class="rank">
-              <div class="hd"><span class="no">${x.rank}</span><b>${x.cand.name}</b></div>
-              <div class="ln"><b>${x.total}명 중 ${x.picks}명 선택</b><span>일치도 ${x.level}</span></div>
-              <div class="ln"><span>${x.cand.sub}</span>
-                <button class="link" style="font-size:13px" onClick=${() => setDetail({ cand: x.cand, kicker: `Agent 추천 ${x.rank}위`, why: `참여자 ${x.total}명 중 ${x.picks}명이 선택했고, 조건 일치도는 ${x.level}이에요.` })}>상세 보기</button>
-              </div>
-            </div>`)}
-        </div>
-        <p class="note">${r.aiOrder ? '선택 수가 같으면 AI 판사의 추천 순서를 따릅니다.' : '일치도는 양보 가능한 조건을 기준으로 비교해요.'}</p>
-      <//>`;
-  }
+  const overlay = detail && html`<${DetailSheet} cand=${detail.cand} kicker=${`심판 추천 ${detail.rank}순위`} why=${detail.why} onClose=${() => setDetail(null)} />`;
+  const mine = r.ranking.find((row) => row.cand.id === r.cand.id);
   return html`
-    <${Frame} ...${frame} footer=${footer}>
-      <div class="kicker">${r.how === 'fight' ? `${r.label} · 싸움의 결론` : `${r.label} 결정`}</div>
+    <${Frame} ...${frame} overlay=${overlay} footer=${html`<button class="btn" onClick=${() => act('ack', { stage: r.key })}>${nextLabel}</button>`}>
+      <div class="kicker">${r.label} 확정${r.attempt > 1 ? ` · ${r.attempt}번째 시도` : ''}</div>
       <h1>${r.cand.name}</h1>
-      <p class="sub">${r.cand.blurb || r.cand.sub}</p>
-      <div class="hr"></div>
-      <${Facts} cand=${r.cand} />
-      <div class="hr"></div>
-      <div class="sec">${r.how === 'fight' && r.judge ? 'AI 판사의 판단' : r.how === 'fight' ? '결론 이유' : '정한 방법'}</div>
-      ${r.how === 'fight' && r.judge?.explanation
-        ? html`<${JudgeExplanation} explanation=${r.judge.explanation} evidence=${r.judge.evidence} />`
-        : html`<p style="font-size:14.5px">${why}</p>`}
-      ${unknown}
+      <p class="sub">${r.total}명 중 ${r.approvals}명이 승인했어요.</p>
+      <div style="margin-top:14px"><${PlaceCard} card=${r.cand} onDetail=${() => setDetail({ cand: r.cand, rank: mine?.rank || 1, why: mine?.why })} /></div>
+      ${r.unknown.length > 0 && html`
+        <div class="notice">${r.unknown.map((u) => `‘${u}’`).join(', ')} 조건은 검색 자료에서 확인하지 못했어요. 예약하기 전에 직접 확인해 주세요.</div>`}
+      <div class="sec" style="margin-top:22px">왜 이곳인가요</div>
+      <${JudgeExplanation} explanation=${r.judge} />
+      <div class="sec" style="margin-top:22px">후보별 판단 근거</div>
+      ${r.ranking.map((row) => html`
+        <${RankCard} key=${row.cand.id} row=${row} total=${r.total} open=${row.cand.id === r.cand.id} onDetail=${() => setDetail(row)} />`)}
+      ${r.next && html`<div class="banner"><b>${josa(r.cand.name, '으로/로')} ${josa(r.next, '을/를')} 정해요</b><span>확정된 곳을 기준으로 다음 항목을 진행해요.</span></div>`}
     <//>`;
 }
 
-/* ---------- 조건 풀기 · 동률 · 직접 정하기 (일반/파이터 공통) ---------- */
+/* ---------- 내 대리인의 조사 ---------- */
 
-function RelaxBody({ view, act }) {
-  const { cur, room } = view;
-  const rx = cur.relax;
-  const [ch, setCh] = useState({});
-  const changes = Object.entries(ch).filter(([, a]) => a !== 'keep').map(([condId, action]) => ({ condId, action }));
-  if (rx.answered) {
-    return html`
-      <h2>다른 참여자의 답을${'\n'}기다리고 있어요</h2>
-      <p class="sub">${rx.mine.length ? '모두 답하면 바뀐 조건으로 후보를 다시 찾아요.' : '꼭 지켜요로 표시한 조건이 없어서 따로 여쭤보지 않았어요.'}</p>
-      <div class="card" style="margin-top:16px"><div class="rw"><span class="k">조건 다시 확인</span><span class="v">${rx.total}명 중 ${rx.count}명 답변</span></div></div>`;
-  }
+function ResearchLog({ research, live }) {
+  const log = research.log;
   return html`
-    <h2>${rx.round > 1 ? '아직 맞는 곳이 없어요' : '조건이 모두 맞는 곳이 없어요'}</h2>
-    <p class="sub">모든 참여자의 꼭 지켜요 조건을 통과하는 후보가 없어요. 풀 수 있는 조건이 있나요?</p>
-    ${room.mode === 'fighter' && html`<p class="note" style="margin-top:6px">지금 조건을 푸는 것은 개입 횟수에 넣지 않아요.</p>`}
-    <div style="margin-top:8px">
-      ${rx.mine.map((c) => {
-        const v = ch[c.id] || 'keep';
-        const set = (a) => setCh({ ...ch, [c.id]: a });
-        return html`
-          <div class="cond">
-            <div class="line"><span>${c.label}</span><span class="pill">꼭 지켜요</span></div>
-            <div class="seg three">
-              <button class=${v === 'keep' ? 'on' : ''} onClick=${() => set('keep')}>그대로 둘게요</button>
-              ${c.loosen && html`<button class=${v === 'loosen' ? 'on' : ''} onClick=${() => set('loosen')}>‘${c.loosen}’로 풀게요</button>`}
-              <button class=${v === 'flex' ? 'on' : ''} onClick=${() => set('flex')}>양보 가능해요로 바꿀게요</button>
-            </div>
-          </div>`;
-      })}
-    </div>
-    <div class="actions"><button class="btn" onClick=${() => act('relax', { changes })}>${changes.length ? '조건 풀기' : '풀 조건이 없어요'}</button></div>`;
+    <div class="rlog" aria-live="polite">
+      ${log.map((e, i) => html`
+        <div class=${`rl ${e.kind}`} key=${i}>
+          <span class="dot" aria-hidden="true">${e.kind === 'search' ? '⌕' : e.kind === 'found' ? '✓' : e.kind === 'pick' ? '★' : e.kind === 'note' ? '!' : '•'}</span>
+          <div>
+            <b>${e.text}</b>
+            ${e.items?.length > 0 && (e.kind === 'search' || e.kind === 'plan'
+              ? html`<div class="tags">${e.items.map((t) => html`<span>${t}</span>`)}</div>`
+              : html`<ul>${e.items.map((t) => html`<li>${t}</li>`)}</ul>`)}
+          </div>
+        </div>`)}
+      ${live && research.status === 'run' && html`<div class="rl wait"><span class="dot"><i class="spin sm"></i></span><div><b>${log.length ? '찾고 있어요' : '조사를 시작하고 있어요'} <span class="dots">•••</span></b></div></div>`}
+    </div>`;
 }
 
-function CandChoice({ cands, sel, setSel, extra }) {
-  return cands.map((c, i) => html`
-    <button class=${`cand${sel === c.id ? ' on' : ''}`} onClick=${() => setSel?.(c.id)} disabled=${!setSel}>
-      <div class="t"><b>${c.name}</b><small>${c.sub}</small>${extra?.[i]}</div>
-      ${setSel && html`<span class="radio"></span>`}
-    </button>`);
-}
-
-function TieBody({ view, act }) {
-  const { cur, me } = view;
-  const t = cur.tie;
-  const [sel, setSel] = useState(null);
-  const names = t.cands.map((c) => c.name).join(', ');
-  if (t.method === 'talk') {
-    return html`
-      <h2>직접 이야기해서${'\n'}정해 주세요</h2>
-      <p class="sub">${me.isHost ? '메신저나 직접 만나서 이야기한 뒤, 정해진 한 곳을 눌러 주세요.' : '메신저나 직접 만나서 이야기해 주세요. 방을 만든 사람이 정해진 곳을 입력하면 다음으로 넘어가요.'}</p>
-      <div style="margin-top:16px"><${CandChoice} cands=${t.cands} sel=${sel} setSel=${me.isHost ? setSel : null} /></div>
-      ${me.isHost && html`<div class="actions"><button class="btn" disabled=${!sel} onClick=${() => act('hostPick', { candId: sel })}>이곳으로 정하기</button></div>`}`;
-  }
+function Research({ view, act, frame }) {
+  const { cur } = view;
+  const rs = cur.research;
+  const others = rs.agents.filter((a) => !a.me);
   return html`
-    <h2>동률이에요</h2>
-    <p class="sub">${names}의 ${t.ranked ? '선택 수와 조건 일치도가 모두' : '조건 일치도가'} 같아요${t.score && t.score.t ? ` (${t.score.s}/${t.score.t})` : ''}. 어떻게 정할지 투표해 주세요.</p>
-    <div style="margin-top:16px">
-      <button class=${`opt${t.myVote === 'talk' ? ' on' : ''}`} disabled=${!!t.myVote} onClick=${() => act('tieVote', { method: 'talk' })}>
-        <b>직접 대화하기</b><span>앱 밖에서 이야기해 정하고, 방을 만든 사람이 정해진 곳을 입력해요.</span>
-      </button>
-      <button class=${`opt${t.myVote === 'random' ? ' on' : ''}`} disabled=${!!t.myVote} onClick=${() => act('tieVote', { method: 'random' })}>
-        <b>무작위 고르기</b><span>동률인 후보 중 한 곳을 무작위로 골라요.</span>
-      </button>
-    </div>
-    <p class="note">${t.total}명 중 ${t.voted}명 투표${t.myVote ? ' · 다른 참여자를 기다리고 있어요' : ''}. 투표도 동률이면 직접 대화하기로 해요.</p>`;
+    <${Frame} ...${frame}>
+      <div class="kicker">내 대리인 · ${cur.label} 조사</div>
+      <h1>${rs.status === 'done' ? `내 대리인이${'\n'}조사를 마쳤어요` : `내 대리인이${'\n'}내 조건으로 찾고 있어요`}</h1>
+      <p class="sub">대리인마다 자기 사용자의 조건으로 후보를 찾아 토론에 들고 가요.</p>
+      <div class="lock" style="margin-top:14px">이 조사 과정은 나에게만 보여요.</div>
+      <${ResearchLog} research=${rs} live=${!cur.error} />
+      ${rs.cands.length > 0 && html`
+        <div class="sec" style="margin-top:18px">토론에 들고 갈 후보</div>
+        <div class="cards">${rs.cands.map((c) => html`<${PlaceCard} key=${c.id} card=${c} />`)}</div>`}
+      <div class="people">
+        ${others.map((a) => html`<div class="p"><span>${a.name}의 대리인</span><span class=${`s${a.status === 'done' ? ' ok' : ''}`}>${a.status === 'done' ? `${a.found}곳 찾음` : '조사 중'}</span></div>`)}
+      </div>
+      ${cur.error ? html`<${ErrorCard} error=${cur.error} act=${act} />`
+        : html`<div class="status"><div class="spin"></div>${rs.step === 'run' ? '모든 대리인의 조사가 끝나면 토론을 시작해요.' : '모은 후보를 모두의 조건과 대조하고 있어요. 곧 토론을 시작해요.'}</div>`}
+    <//>`;
 }
 
-function NomatchBody({ view, act }) {
-  const { cur, me } = view;
-  const [sel, setSel] = useState(null);
-  const near = cur.nomatch.near;
+function ResearchSheet({ research, onClose }) {
   return html`
-    <h2>조건이 맞는 곳이 없어요</h2>
-    <p class="sub">조건에 가장 가까운 후보예요. ${me.isHost ? '앱 밖에서 이야기한 뒤, 정해진 한 곳을 눌러 주세요.' : '앱 밖에서 이야기해 주세요. 방을 만든 사람이 정해진 곳을 입력하면 다음으로 넘어가요.'}</p>
-    <div style="margin-top:16px">
-      <${CandChoice} cands=${near.map((n) => n.cand)} sel=${sel} setSel=${me.isHost ? setSel : null}
-        extra=${near.map((n) => html`<small class="viol">맞지 않는 조건: ${n.violated.join(', ')}</small>`)} />
-    </div>
-    ${me.isHost && html`<div class="actions"><button class="btn" disabled=${!sel} onClick=${() => act('hostPick', { candId: sel })}>이곳으로 정하기</button></div>`}`;
+    <${Sheet} onClose=${onClose}>
+      <div class="sheet-h"><h2>내 대리인의 조사</h2><button class="x" aria-label="닫기" onClick=${onClose}></button></div>
+      <p class="sub">내 조건으로 이렇게 찾았어요. 나에게만 보여요.</p>
+      <${ResearchLog} research=${research} />
+      ${research.cands.length > 0 && html`<div class="cards" style="margin-top:12px">${research.cands.map((c) => html`<${PlaceCard} key=${c.id} card=${c} />`)}</div>`}
+    <//>`;
 }
 
-const SPECIAL = { relax: RelaxBody, tie: TieBody, nomatch: NomatchBody };
-
-function Special({ view, act, frame }) {
-  const Body = SPECIAL[view.cur.phase];
-  return html`<${Frame} ...${frame}><div class="sheetlike"><${Body} view=${view} act=${act} /></div><//>`;
-}
-
-/* ---------- 05 파이터 모드 ---------- */
+/* ---------- 대리인들의 단체 대화방 ---------- */
 
 function BoardSheet({ board, onClose }) {
   return html`
     <${Sheet} onClose=${onClose}>
       <div class="sheet-h"><h2>모두의 조건</h2><button class="x" aria-label="닫기" onClick=${onClose}></button></div>
-      <p class="sub">파이터 모드에서는 참여자들의 조건이 모두에게 보여요.</p>
+      <p class="sub">토론에서는 참여자들의 조건이 모두에게 보여요.</p>
       <div class="board">
         ${board.map((p) => html`
           <div class="who"><b>${p.name}${p.me ? ' (나)' : ''}</b><span>주장 강도 ${p.intensity} · 말투 ${p.style ? `“${p.style}”` : p.tone}</span></div>
-          ${p.conds.length ? p.conds.map((c) => html`<div class="rw"><span>${c.label}</span><b>${c.level === 'must' ? '꼭 지켜요' : '양보 가능해요'}</b></div>`)
+          ${p.conds.length ? p.conds.map((c) => html`<div class="rw"><span>${c.label}</span><b>${LEVEL[c.level]}</b></div>`)
             : html`<p class="empty">따로 조건이 없어요.</p>`}`)}
       </div>
     <//>`;
 }
 
-function Fight({ view, act, frame, f, phase, done, onConclude }) {
-  const [board, setBoard] = useState(false);
-  const [hide, setHide] = useState(false);
+function Debate({ view, act, frame, f, phase, done, onConclude, onReview }) {
+  const [sheet, setSheet] = useState(null);
+  const [holding, setHolding] = useState(false);
+  const hold = useRef(null);
   const last = f.msgs.length ? f.msgs[f.msgs.length - 1].id : 0;
-  const ref = useStickBottom(`${last}:${f.priv.length}`);
-  useEffect(() => { setHide(false); }, [phase]);
+  const typing = !done && f.typing;
+  const ref = useStickBottom(`${last}:${f.priv.length}:${typing ? typing.who + typing.kind : ''}`);
+  const canHold = !done && f.canIntervene && (phase === 'debate' || phase === 'judge');
 
-  // 나에게만 보이는 개입 답변을 대화 흐름 사이에 끼워 넣는다
+  // 쓰는 동안에는 대화를 멈춰 둔다: 다 쓰기 전에 토론이 끝나 버리지 않게 한다
+  const stopHold = (tell) => {
+    if (!hold.current) return;
+    clearInterval(hold.current); hold.current = null; setHolding(false);
+    if (tell) act('hold', { on: false }, true);
+  };
+  const onTyping = (on) => {
+    if (on && canHold && !hold.current) {
+      act('hold', { on: true }, true);
+      hold.current = setInterval(() => act('hold', { on: true }, true), 4000);
+      setHolding(true);
+    } else if (!on) stopHold(true);
+  };
+  useEffect(() => () => stopHold(true), []);
+  useEffect(() => { if (!canHold) stopHold(false); }, [canHold]);
+
+  // 나에게만 보이는 답(끼어들기)을 대화 흐름 사이에 끼워 넣는다
   const items = [];
   const privAt = (after) => f.priv.filter((p) => p.after === after).forEach((p) => items.push({ priv: p }));
   privAt(0);
   for (const m of f.msgs) { items.push({ m }); privAt(m.id); }
   f.priv.filter((p) => p.after > last).forEach((p) => items.push({ priv: p }));
 
-  const Body = done ? null : SPECIAL[phase];
-  const overlay = board ? html`<${BoardSheet} board=${f.board} onClose=${() => setBoard(false)} />`
-    : Body && !hide ? html`<${Sheet} onClose=${() => setHide(true)}><${Body} view=${view} act=${act} /><//>` : null;
+  const overlay = sheet === 'board' ? html`<${BoardSheet} board=${f.board} onClose=${() => setSheet(null)} />`
+    : sheet === 'research' ? html`<${ResearchSheet} research=${view.cur.research} onClose=${() => setSheet(null)} />`
+    : sheet?.cand ? html`<${DetailSheet} cand=${sheet.cand} kicker="대화에 나온 후보" onClose=${() => setSheet(null)} />` : null;
 
-  let footer;
   const error = !done && view.cur.error;
-  if (done) footer = html`<button class="btn" onClick=${onConclude}>결론 보기</button>`;
+  const composer = html`<${Composer} placeholder=${f.canIntervene ? '내 대리인에게 말하기' : '이번 항목의 끼어들기를 모두 썼어요'} disabled=${!f.canIntervene}
+    onSend=${(text) => { stopHold(false); return act('intervene', { text }); }} onTyping=${onTyping} retainOnFailure
+    hint=${html`<div class="left"><span>${holding ? '쓰는 동안 대화를 잠시 멈춰 둘게요' : '조건을 고치거나 더하거나 빼 달라고, 이렇게 말해 달라고 할 수 있어요'}</span><b>남은 ${f.left}번</b></div>`} />`;
+  let footer;
+  if (done) footer = html`<button class="btn" onClick=${onConclude}>결과 보기</button>`;
   else if (error) footer = html`<${ErrorCard} error=${error} act=${act} />`;
-  else if (phase === 'search') footer = html`<div class="status" style="margin:4px 0"><div class="spin"></div>${view.cur.search === 'verify' ? '실제 장소 정보로 각 조건을 검증하고 있어요.' : '조건에 맞는 실제 장소를 찾고 있어요.'}</div>`;
-  else if (Body) footer = html`<button class="btn" onClick=${() => setHide(false)}>${phase === 'tie' ? '동률 정하기' : phase === 'relax' ? '조건 다시 확인하기' : '직접 정하기'}</button>`;
-  else {
-    footer = html`<${Composer} placeholder=${f.canIntervene ? '내 대리인에게 말하기' : '이번 단계의 개입을 모두 썼어요'} disabled=${!f.canIntervene}
-      onSend=${(text) => act('intervene', { text })}
-      hint=${html`<div class="left"><span>조건을 풀어 주거나 주장 강도 · 말투를 바꿀 수 있어요</span><b>남은 개입 ${f.canIntervene ? 1 : 0}번</b></div>`} />`;
-  }
+  else if (phase === 'review') footer = html`<button class="btn" onClick=${onReview}>심판의 후보 보고 승인 / 거부하기</button>${composer}`;
+  else footer = composer;
 
+  const lastAgent = (i) => { const p = items[i - 1]?.m; return p && p.kind === 'agent' ? p.who : null; };
   return html`
     <${Frame} ...${frame} tight bodyRef=${ref} overlay=${overlay} footer=${footer}
-      right=${html`<button class="link" onClick=${() => setBoard(true)}>모두의 조건</button>`}
-      bar=${html`<div class="pool" aria-label="후보 현황">${f.cands.map((c) => html`<span class=${c.alive ? '' : 'out'}>${c.name}</span>`)}</div>`}>
+      right=${html`<span class="links">${!done && html`<button class="link" onClick=${() => setSheet('research')}>내 조사</button>`}<button class="link" onClick=${() => setSheet('board')}>모두의 조건</button></span>`}
+      bar=${html`<div class="pool" aria-label="대리인이 미는 후보">
+        <span class="rd">${f.round ? `${f.round} / ${f.maxRounds} 라운드` : '시작 전'}</span>
+        ${f.picks.map((p) => html`<span class=${p.cand ? '' : 'yet'}>${p.me ? '내 대리인' : p.name} → ${p.cand || '아직'}</span>`)}</div>`}>
       <div class="fight" aria-live="polite">
-        ${!f.msgs.length && html`<div class="status" style="margin:0;align-self:center"><div class="spin"></div>대리인 Agent들이 모이고 있어요.</div>`}
-        ${f.cands.length === 0 && html`<p class="note" style="align-self:center;margin:0">후보가 정해지면 여기에서 싸움이 시작돼요.</p>`}
-        ${items.map((it) => {
+        ${!f.msgs.length && html`<div class="status" style="margin:0;align-self:center"><div class="spin"></div>대리인들이 모이고 있어요.</div>`}
+        ${items.map((it, i) => {
           if (it.priv) {
             return html`<div class="priv" key=${`p${it.priv.after}:${it.priv.mine}`}><div class="cap"><span class="lock" style="margin:0">나에게만 보여요</span></div><div class="q">나: ${it.priv.mine}</div><div class="a">내 대리인: ${it.priv.reply}</div></div>`;
           }
           const m = it.m;
-          if (m.who === 'coord' && m.kind === 'judge') return html`<${JudgeExplanation} key=${`m${m.id}`} explanation=${m.explanation || { summary: m.text }} chat=${true} />`;
-          if (m.who === 'coord') return html`<div class=${`sys ${m.kind}`} key=${`m${m.id}`}>${m.kind === 'coord' ? '조율 Agent · ' : ''}${m.text}</div>`;
+          if (m.kind === 'judge') return html`<${JudgeExplanation} key=${`m${m.id}`} explanation=${m.explanation || { summary: m.text }} chat=${true} />`;
+          if (m.kind === 'search') {
+            return html`<div class="sys search" key=${`m${m.id}`}>⌕ ${m.mine ? '내 대리인' : `${m.name}의 대리인`}이 웹에서 찾아봤어요: ‘${m.text}’
+              ${m.source && html` · <a class="link" href=${m.source.url} target="_blank" rel="noopener">${m.source.title || '출처'}</a>`}</div>`;
+          }
+          if (m.who === 'coord') return html`<div class=${`sys ${m.kind}`} key=${`m${m.id}`}>${m.kind === 'coord' ? '진행자 · ' : ''}${m.text}</div>`;
+          const cont = lastAgent(i) === m.who;
           return html`
-            <div class=${`fmsg${m.mine ? ' me' : ''}`} key=${`m${m.id}`}>
-              <span class="av">${m.name.slice(0, 1)}</span>
-              <div><div class="who">${m.mine ? '내 대리인' : `${m.name}의 대리인`}</div><div class="bub">${m.text}</div></div>
+            <div class=${`fmsg${m.mine ? ' me' : ''}${cont ? ' cont' : ''}`} key=${`m${m.id}`}>
+              <span class="av" aria-hidden="true">${cont ? '' : m.name.slice(0, 1)}</span>
+              <div>
+                ${!cont && html`<div class="who">${m.mine ? '내 대리인' : `${m.name}의 대리인`}</div>`}
+                ${m.re && html`<div class="re">↪ ${m.re.mine ? '내 대리인' : m.re.name}: ${m.re.text}</div>`}
+                <div class="bub">${m.text}</div>
+                ${m.card && html`<${PlaceCard} card=${m.card} onDetail=${null} />`}
+              </div>
             </div>`;
         })}
-        ${phase === 'fight' && !error && f.msgs.length > 0 && html`<div class="sys thinking" key="thinking">${f.judging ? 'AI 판사가 근거와 주장을 검토하고 있어요' : '대리인들이 다음 말을 고르고 있어요'} <span class="dots">•••</span></div>`}
+        ${typing && !error && (typing.kind === 'agent' || typing.kind === 'search'
+          ? html`<div class=${`fmsg${typing.who === view.me.id ? ' me' : ''}`} key="typing">
+              <span class="av" aria-hidden="true">${(typing.name || '?').slice(0, 1)}</span>
+              <div><div class="who">${typing.who === view.me.id ? '내 대리인' : `${typing.name}의 대리인`}${typing.kind === 'search' ? ' · 검색 중' : ' · 입력 중'}</div>
+                <div class="bub typing" aria-label=${typing.text}><span class="dots">•••</span></div></div>
+            </div>`
+          : html`<div class="sys thinking" key="typing">${typing.text} <span class="dots">•••</span></div>`)}
       </div>
+    <//>`;
+}
+
+/* ---------- 합의하지 못했을 때 ---------- */
+
+function Failed({ view, frame }) {
+  const fl = view.failed;
+  return html`
+    <${Frame} ...${frame} footer=${html`<a class="btn" style="text-decoration:none;display:grid;place-items:center" href="/">조건을 바꿔 새 방 만들기</a>`}>
+      <div class="kicker">${fl.label} · 확정하지 않았어요</div>
+      <h1>이번에는${'\n'}합의하지 못했어요</h1>
+      <p class="sub">${fl.text} 승인받지 못한 곳을 자동으로 정하지는 않아요.</p>
+      <div class="sec" style="margin-top:22px">시도마다 돌아본 이유</div>
+      <div class="card plain">${fl.lessons.map((t, i) => html`<div class="rw"><span class="k">${i + 1}번째</span><span class="v" style="font-weight:400;text-align:left;flex:1">${t}</span></div>`)}</div>
+      <p class="note">${view.me.isHost ? '참여자들과 이야기해 조건을 조정한 뒤 새 방에서 다시 시도해 주세요.' : '방을 만든 사람과 조건을 조정해 다시 시도해 주세요.'}</p>
+      ${Object.keys(view.results).length > 0 && html`<div class="sec" style="margin-top:22px">여기까지 정한 것</div><${PlanBlocks} results=${view.results} />`}
     <//>`;
 }
 
@@ -1156,12 +1269,9 @@ function PlanBlocks({ results }) {
     if (!r) return null;
     return html`
       <section class="plan">
-        <div class="k"><i>${i + 1}</i>${label}${r.rankOnly || r.recommendations?.length ? ' · 추천 순위' : ''}</div>
-        ${r.recommendations?.length
-          ? html`<ol>${r.recommendations.map((x, index) => html`<li key=${x.cand.id}><span class="no">${index + 1}</span><span>${x.cand.name}</span></li>`)}</ol>`
-          : r.rankOnly
-          ? html`<ol>${r.ranking.map((x) => html`<li><span class="no">${x.rank}</span><span>${x.cand.name}</span><small>${x.total}명 중 ${x.picks}명 선택</small></li>`)}</ol>`
-          : html`<div class="nm">${r.cand.name}</div><div class="sb">${r.cand.sub}</div>`}
+        <div class="k"><i>${i + 1}</i>${label}</div>
+        <div class="nm">${r.cand.name}</div><div class="sb">${r.cand.sub}</div>
+        <div class="sb">${r.total}명 중 ${r.approvals}명 승인${r.judge?.summary ? ` · ${r.judge.summary}` : ''}</div>
       </section>`;
   });
 }
@@ -1195,7 +1305,8 @@ function Share() {
       <div class="kicker">여행 계획 요약</div>
       <h1>${s.title}</h1>
       ${s.done
-        ? html`<p class="sub">${s.people}명이 ${s.mode === 'fighter' ? '파이터 모드' : '일반 모드'}로 정했어요.</p><div style="margin-top:20px"><${PlanBlocks} results=${s.results} /></div>`
+        ? html`<p class="sub">${s.people}명의 대리인이 토론하고, 참여자들이 승인해서 정했어요.</p><div style="margin-top:20px"><${PlanBlocks} results=${s.results} /></div>`
+        : s.failed ? html`<p class="sub">${s.failed.text}</p>`
         : html`<p class="sub">아직 정하는 중이에요. 세 가지가 모두 정해지면 여기에서 볼 수 있어요.</p>`}
     <//>`;
 }
@@ -1210,6 +1321,8 @@ function Room() {
   const [toastMsg, setToastMsg] = useState('');
   const [ui, setUi] = useState({});
   const timer = useRef(null);
+  const fast = useRef(false);     // 토론 중에는 말풍선이 하나씩 보이도록 더 자주 읽는다
+  const seenPhase = useRef(null);
   const toast = (m) => { setToastMsg(m); clearTimeout(timer.current); timer.current = setTimeout(() => setToastMsg(''), 2600); };
   const save = (v) => { session.set(ROOM_ID, v); setSess(session.get(ROOM_ID)); };
 
@@ -1231,7 +1344,7 @@ function Room() {
         if (err.status === 401 || err.status === 404) { alive = false; save({ token: null }); setView(null); if (err.status === 404) setGone(err.message); }
       } finally {
         reading = false;
-        if (alive) handle = setTimeout(refresh, document.hidden ? 4500 : 1400);
+        if (alive) handle = setTimeout(refresh, document.hidden ? 4500 : fast.current ? 800 : 1400);
       }
     };
     const wake = () => { if (!document.hidden) refresh(); };
@@ -1241,13 +1354,24 @@ function Room() {
     return () => { alive = false; clearTimeout(handle); document.removeEventListener('visibilitychange', wake); window.removeEventListener('online', refresh); };
   }, [sess.token]);
 
-  const act = async (type, body = {}) => {
+  const act = async (type, body = {}, quiet = false) => {
     try {
       const r = await api('POST', `/api/rooms/${ROOM_ID}/act`, { type, ...body }, sess.token);
       show(r.view);
       return r;
-    } catch (e) { toast(e.message); return false; }
+    } catch (e) { if (!quiet) toast(e.message); return false; }
   };
+
+  // 심판의 후보가 나와도 보고 있던 대화를 갑자기 바꾸지 않는다. 대화 아래의 버튼으로 직접 넘어간다.
+  // 승인을 기다리는 중에 화면을 새로 열었을 때만 바로 후보 화면을 보여 준다
+  const phaseKey = view ? `${view.cur.key}:${view.cur.attempt}:${view.cur.phase}` : '';
+  useEffect(() => {
+    if (!view) return;
+    const first = seenPhase.current === null;
+    seenPhase.current = phaseKey;
+    fast.current = ['research', 'debate', 'judge', 'reflect', 'advance'].includes(view.cur.phase);
+    setUi((u) => ({ ...u, review: view.cur.phase === 'review' && (first || !!view.cur.review?.myVotes) }));
+  }, [phaseKey]);
 
   const Toast = toastMsg && html`<div class="toast" role="status">${toastMsg}</div>`;
 
@@ -1264,40 +1388,36 @@ function Room() {
   if (!view) return html`<${Frame} title=${pub.title}><div class="center"><div class="spin"></div></div><//>`;
 
   const { cur, room, me } = view;
-  const fighter = room.mode === 'fighter';
   const frame = {
     title: room.title,
     steps: html`<${Steps} view=${view} />`,
-    right: room.mode ? html`<span class=${`tag${fighter ? '' : ' soft'}`}>${fighter ? '파이터 모드' : '일반 모드'}</span>` : null,
-    notice: room.mode && !me.modeAck ? html`<${ModeNotice} view=${view} act=${act} />` : null,
+    right: cur.attempt > 1 && !view.pending ? html`<span class="tag soft">${cur.attempt}번째 시도</span>` : null,
   };
 
   let screen;
-  if (view.pending && view.lastFight && !ui[`seen:${view.pending}`]) {
-    // 싸움이 막 끝났다: 마지막 발언까지 본 뒤 직접 결론 화면으로 넘어간다
-    const fightFrame = { ...frame, right: html`<span class="tag">파이터 모드</span>` };
-    screen = html`<${Fight} key=${view.pending} view=${view} act=${act} frame=${fightFrame} f=${view.lastFight} phase="done" done=${true}
+  if (view.failed) {
+    screen = html`<${Failed} view=${view} frame=${frame} />`;
+  } else if (view.pending && view.lastDebate && !ui[`seen:${view.pending}`]) {
+    // 토론이 막 끝났다: 마지막 말까지 본 뒤 직접 결과 화면으로 넘어간다
+    screen = html`<${Debate} key=${view.pending} view=${view} act=${act} frame=${frame} f=${view.lastDebate} phase="done" done=${true}
       onConclude=${() => setUi({ ...ui, [`seen:${view.pending}`]: true })} />`;
   } else if (view.pending) {
     screen = html`<${Result} key=${view.pending} view=${view} act=${act} frame=${frame} />`;
   } else if (view.finished) {
     screen = html`<${Summary} view=${view} frame=${frame} toast=${toast} />`;
   } else if (!cur.my.submitted) {
-    screen = html`<${InputFlow} key=${cur.key} view=${view} act=${act} frame=${frame} />`;
-  } else if (fighter && cur.phase === 'collect' && (!me.persona.set || ui.persona)) {
+    screen = html`<${InputFlow} key=${`${cur.key}:${cur.attempt}`} view=${view} act=${act} frame=${frame} />`;
+  } else if (cur.phase === 'collect' && (!me.persona.set || ui.persona)) {
     screen = html`<${Persona} view=${view} act=${act} frame=${frame} onClose=${me.persona.set ? () => setUi({ ...ui, persona: false }) : null} />`;
   } else if (cur.phase === 'collect') {
     screen = html`<${Waiting} view=${view} act=${act} frame=${frame} toast=${toast} onPersona=${() => setUi({ ...ui, persona: true })} />`;
-  } else if (cur.fight) {
-    screen = html`<${Fight} key=${cur.key} view=${view} act=${act} frame=${frame} f=${cur.fight} phase=${cur.phase} />`;
-  } else if (cur.coord && (cur.phase === 'coord' || cur.phase === 'search')) {
-    screen = html`<${Coord} view=${view} act=${act} frame=${frame} />`;
-  } else if (cur.phase === 'pick') {
-    screen = html`<${Pick} view=${view} act=${act} frame=${frame} />`;
-  } else if (SPECIAL[cur.phase]) {
-    screen = html`<${Special} view=${view} act=${act} frame=${frame} />`;
+  } else if (cur.phase === 'research' || !cur.debate) {
+    screen = html`<${Research} view=${view} act=${act} frame=${frame} />`;
+  } else if (cur.phase === 'review' && cur.review && ui.review) {
+    screen = html`<${Review} key=${`${cur.key}:${cur.attempt}`} view=${view} act=${act} frame=${frame} onChat=${() => setUi({ ...ui, review: false })} />`;
   } else {
-    screen = html`<${Frame} ...${frame}><div class="center"><div class="spin"></div></div><//>`;
+    screen = html`<${Debate} key=${`${cur.key}:${cur.attempt}`} view=${view} act=${act} frame=${frame} f=${cur.debate} phase=${cur.phase}
+      onReview=${() => setUi({ ...ui, review: true })} />`;
   }
   return html`${screen}${Toast}`;
 }

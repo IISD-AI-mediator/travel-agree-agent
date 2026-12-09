@@ -7,7 +7,7 @@ from fixtures import FlowCase, geo_fetch
 from travel_app.geo import Geo, GeoError
 from travel_app.places import Places
 
-TWO = [{"name": "가", "fighter": False}, {"name": "나", "fighter": False}]
+TWO = ["가", "나"]
 
 
 def hit(name, category, lat, lon, importance=0.5):
@@ -52,14 +52,12 @@ class GeoTests(FlowCase, unittest.TestCase):
         ctx = self.use(place_calls=place_calls,  # 부산만 못 찾는다
                        geo=Geo(fetch=lambda params: [h for h in plain(params) if h["name"] != "부산"]))
         room, parts = ctx.setup(TWO)
-        ctx.act(room, parts[0], "close")
-        for part in parts:
-            ctx.answer(room, part, "dest", "")
-        ctx.until(lambda: ctx.phase(room) == "pick")
+        ctx.start(room, parts, "dest", ["", ""])
+        ctx.review(room)
         pool = room["stages"]["dest"]["pool"]
         self.assertEqual(next(cand for cand in pool if cand["name"] == "부산")["id"], "d-bs", "부산은 Google Places에서 찾았다")
         self.assertGreaterEqual(len([cand for cand in pool if cand["id"].startswith("osm:")]), 4)
-        self.assertEqual([call["textQuery"] for call in place_calls], ["대한민국 부산"], "못 찾은 곳만 Google Places에 묻는다")
+        self.assertEqual({call["textQuery"] for call in place_calls}, {"대한민국 부산"}, "못 찾은 곳만 Google Places에 묻는다")
 
         # 지도가 둘 다 응답하지 않으면 "후보가 없다"가 아니라 오류로 멈춘다
         def no_map(params):
@@ -70,9 +68,7 @@ class GeoTests(FlowCase, unittest.TestCase):
 
         ctx = self.use(geo=Geo(fetch=no_map), places=Places(fetch=no_places))
         room, parts = ctx.setup(TWO)
-        ctx.act(room, parts[0], "close")
-        for part in parts:
-            ctx.answer(room, part, "dest", "")
+        ctx.start(room, parts, "dest", ["", ""])
         ctx.until(lambda: room["stages"]["dest"]["error"])
         self.assertRegex(room["stages"]["dest"]["error"]["message"], "OpenStreetMap")
 

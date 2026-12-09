@@ -1,12 +1,14 @@
-"""Agent들: 모두 AI가 답한다. 필수조건 검증은 LangGraph fan-out으로 후보를 나눠 동시에 묻는다.
+"""Agent들: 모두 AI가 답한다. 조건 검증은 LangGraph fan-out으로 후보를 나눠 동시에 묻는다.
 
- · 질문 설계 Agent   design_questions   — 단계별 질문지를 만든다
- · 대리인 Agent      chat_reply         — 참여자와 1:1로 대화한다
-                     extract_conditions — 대화에서 조건을 정리한다
-                     parse_intervention — 싸움 중 사용자의 말을 요청으로 옮긴다
-                     write_lines        — 주장 강도 · 말투에 맞춰 발언한다
- · 후보 탐색 Agent   propose_destinations / plan_search — 무엇을 찾을지 정한다 (실제 데이터는 장소 API에서 가져온다)
- · 필수조건 검증     verify             — 후보 × 조건을 실제 데이터에 근거해 충족 · 위반 · 미확인으로 판정한다
+ · planner           design_questions   — 항목별 공통 질문을 만든다 (지난 시도의 교훈을 반영한다)
+ · personal_agent    chat_reply         — 참여자와 1:1로 대화한다 (HITL ①)
+                     extract_conditions — 답변과 대화에서 조건을 정리한다
+                     propose_destinations / plan_search — 내 사용자의 조건으로 무엇을 찾을지 정한다 (조사)
+                     debate_turn        — 토론에서 짧은 말풍선으로 말한다 (필요하면 그 자리에서 검색한다)
+                     parse_intervention — 토론 중 사용자의 말을 요청으로 옮긴다
+ · 조건 검증         verify             — 후보 × 조건을 실제 데이터에 근거해 충족 · 위반 · 미확인으로 판정한다
+ · judge             judge              — 후보 3곳과 근거를 낸다
+ · reflect           reflect            — 승인받지 못한 이유를 교훈 한 줄로 남긴다
 """
 
 import operator
@@ -40,9 +42,16 @@ VERIFY_SCHEMA = obj({"rows": arr(obj({"cand": INT, "checks": arr(obj({
     "cond": INT, "status": one_of("ok", "violate", "unknown"), "value": NUM_OR_NULL, "basis": STR}))}))})
 LINES_SCHEMA = obj({"lines": arr(obj({"i": INT, "text": STR}))})
 OPS_SCHEMA = obj({"ops": arr(obj({
-    "op": one_of("loosen", "to_flex", "to_must", "add", "intensity", "tone", "style", "other"),
+    "op": one_of("set_limit", "to_flex", "to_must", "add", "drop", "intensity", "tone", "style", "say"),
     "cond": INT, "value": NUM_OR_NULL, "level": INT_OR_NULL, "text": STR_OR_NULL}))})
+LESSON_SCHEMA = obj({"lesson": STR})
 
+BUBBLE = 90       # 말풍선 하나의 길이 (두세 줄)
+MAX_BUBBLES = 3   # 한 차례에 보내는 말풍선 수
+
+
+# 토론에서 한 차례의 말이 하는 일: 공격 · 설득 · 제안 · 양보 · 질문 · 버팀
+MOVES = ("attack", "persuade", "propose", "concede", "ask", "hold")
 
 class VerifyState(TypedDict, total=False):
     jobs: list[dict]
@@ -59,6 +68,23 @@ def _unique(items):
 
 def _items(out, key):
     return [item for item in out[key] if isinstance(item, dict)] if isinstance(out.get(key), list) else []
+
+
+def bubbles(messages):
+    """대리인이 쓴 말을 카톡처럼 짧은 말풍선으로 나눈다. 긴 말은 문장 끝에서 자른다"""
+    out = []
+    for raw in messages if isinstance(messages, list) else []:
+        text = " ".join(str(raw or "").split())
+        while len(text) > BUBBLE:
+            cut = max(text.rfind(mark, 0, BUBBLE) for mark in (". ", "! ", "? ", "~ ", "요 ", ", "))
+            cut = cut + 1 if cut >= 20 else text.rfind(" ", 0, BUBBLE)
+            if cut < 20:
+                cut = BUBBLE
+            out.append(text[:cut].strip())
+            text = text[cut:].strip()
+        if text:
+            out.append(text)
+    return out[:MAX_BUBBLES + 1]
 
 
 def build_verifier(model):
@@ -93,7 +119,8 @@ class Agents:
         self.verifier = build_verifier(model)
 
     def judge(self, case):
-        from .supervisor import validate_verdict
+        """심판: 후보 3곳과 근거, 또는 절충 후보 검색 요청"""
+        from .judge import validate_verdict
 
         def valid(out):
             validate_verdict(out, case)
@@ -103,8 +130,10 @@ class Agents:
         schema = obj({"action": one_of(*case["allowed_actions"]),
                       "candidate_ids": arr(one_of(*eligible) if eligible else STR),
                       "rationale": obj({"summary": STR, "reasons": arr(STR), "checks": arr(STR)}),
-                      "turns": arr(obj({"participant": STR, "instruction": STR})),
-                      "evidence": arr(obj({"candidate": STR, "condition": STR})),
+                      "ranking": arr(obj({"candidate": STR, "why": STR, "reflected": arr(STR),
+                                          "conceded": arr(obj({"condition": STR, "how": STR}))})),
+                      "method": one_of("all_kept", "tradeoff", "compensation", "new_option", "agreed"),
+                      "deals": arr(obj({"who": STR, "gives": STR, "gets": STR})),
                       "searches": arr(obj({"name": STR, "query": STR}))})
         out = self.model.generate(
             "judge", system=prompts.judge_prompt(),
@@ -112,16 +141,26 @@ class Agents:
             max_tokens=6000, timeout=90, payload=case, check=valid)
         return validate_verdict(out, case)
 
+    def reflect(self, case):
+        """Reflexion: 이번 시도가 왜 통과하지 못했는지 다음 계획에 쓸 교훈 한 줄로 남긴다"""
+        out = self.model.generate(
+            "reflect", system=prompts.reflect_prompt(),
+            messages=[{"role": "user", "content": dumps(case)}], schema=LESSON_SCHEMA,
+            max_tokens=2000, timeout=45, payload=case,
+            check=lambda o: isinstance(o.get("lesson"), str) and bool(o["lesson"].strip()))
+        return " ".join(out["lesson"].split())[:200]
+
     # ---------- 질문 설계 Agent ----------
 
-    def design_questions(self, *, stage, origin, dest=None, stay=None, trip=None, price_basis=None):
+    def design_questions(self, *, stage, origin, dest=None, stay=None, trip=None, price_basis=None, lessons=()):
         """반환 [{key, q, hint, multi, options: [label], none, other}]"""
         out = self.model.generate(
             "designQuestions",
-            system=prompts.design_questions_prompt(stage, origin, dest, stay, trip, price_basis),
+            system=prompts.design_questions_prompt(stage, origin, dest, stay, trip, price_basis, lessons),
             messages=[{"role": "user", "content": f"{STAGE_LABEL[stage]} 단계의 질문지를 만들어 주세요."}],
             schema=QUESTIONS_SCHEMA, max_tokens=4000, timeout=45,
-            payload={"stage": stage, "origin": origin, "dest": dest, "stay": stay, "trip": trip, "priceBasis": price_basis},
+            payload={"stage": stage, "origin": origin, "dest": dest, "stay": stay, "trip": trip, "priceBasis": price_basis,
+                     "lessons": list(lessons)},
             check=lambda o: len(_items(o, "questions")) >= 2 and all(
                 q.get("question") and isinstance(q.get("options"), list) and len(q["options"]) >= 2
                 for q in _items(o, "questions")))
@@ -297,7 +336,36 @@ class Agents:
                 result[cand["id"]].setdefault(cond["key"], {"status": "unknown", "value": None, "basis": "판정 없음"})
         return result
 
-    # ---------- 대리인 Agent: 발언 ----------
+    # ---------- 대리인 Agent: 토론 ----------
+
+    def debate_turn(self, turn):
+        """토론에서 한 차례 말한다. 반환 {messages: [말풍선], to, move, pick, card, lookup}
+
+        to: 누구의 말에 답하는가 (닉네임, 모두에게면 None), move: 이 말로 한 일 (MOVES)
+
+        pick: 지금 미는 후보 id, card: 사진 · 지도를 붙여 보여 줄 후보 id, lookup: 말하기 전에 검색해 볼 질문 (없으면 빈 값)
+        """
+        ids = [cand["id"] for cand in turn["candidates"]]
+        friends = [other["name"] for other in turn["others"]]
+        schema = obj({"messages": arr(STR), "to": one_of(*friends, "all"), "move": one_of(*MOVES),
+                      "pick": one_of(*ids, "none"), "card": one_of(*ids, "none"), "lookup": STR})
+
+        def valid(out):
+            said = bool(bubbles(out.get("messages")))  # 검색하고 온 뒤에는 반드시 말을 해야 한다
+            return (said or (not turn.get("looked_up") and bool(_text(out.get("lookup"))))) and out.get("pick") in (*ids, "none")
+
+        out = self.model.generate(
+            "debateTurn", system=prompts.debate_prompt(turn["stage"]),
+            messages=[{"role": "user", "content": dumps(turn)}], schema=schema,
+            max_tokens=3000, timeout=60, payload=turn, check=valid)
+        return {"messages": bubbles(out.get("messages")),
+                "to": out["to"] if out.get("to") in friends else None,
+                "move": out["move"] if out.get("move") in MOVES else "hold",
+                "pick": out["pick"] if out.get("pick") in ids else None,
+                "card": out["card"] if out.get("card") in ids else None,
+                "lookup": "" if turn.get("looked_up") else _text(out.get("lookup"))[:80]}
+
+    # ---------- 대리인 Agent: 미리 듣기 ----------
 
     def write_lines(self, *, stage, lines, recent):
         """한 장면의 대리인 발언을 쓴다.
@@ -332,7 +400,7 @@ class Agents:
     # ---------- 대리인 Agent: 개입 해석 ----------
 
     def parse_intervention(self, *, text, conds, persona):
-        """싸움 중 사용자가 자기 대리인에게 한 말을 요청 목록으로 옮긴다.
+        """토론 중 사용자가 자기 대리인에게 한 말을 요청 목록으로 옮긴다.
 
         받아들일지는 여기서 정하지 않는다. actions.py가 요청마다 규칙으로 검사한다.
         반환 {ops: [{op, cond, value, level, text}]}

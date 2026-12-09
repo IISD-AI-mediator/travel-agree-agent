@@ -2,6 +2,7 @@
 
 import logging
 import os
+import random
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from .fx import Fx
 from .geo import Geo
 from .graph import Workflow
 from .hotels import Hotels
+from .images import Images
 from .models import build_model
 from .places import Places
 from .runner import Runner
@@ -29,16 +31,17 @@ API_ERRORS = {400: ("bad_json", "요청 형식이 올바르지 않아요."), 413
               404: ("not_found", "없는 주소예요."), 405: ("not_found", "없는 주소예요.")}
 
 
-def create_app(config=None, *, model=None, places=None, hotels=None, geo=None, fx=None):
+def create_app(config=None, *, model=None, places=None, hotels=None, geo=None, fx=None, images=None):
     env = environment()
     app = Flask(__name__)
     app.config.update(
         MAX_CONTENT_LENGTH=20000,
         DATABASE_URL=env.get("DATABASE_URL") or env.get("TRAVEL_DB_PATH") or str(Path(app.instance_path) / "travel.sqlite3"),
         ROOM_LIMIT=int(env.get("ROOM_LIMIT") or "200"), ROOM_DAYS=float(env.get("ROOM_DAYS") or "7"),
-        FIGHT_DELAY=seconds(env, "FIGHT_DELAY_MS", 2.4),   # 파이터 모드 발언 간격
-        COORD_DELAY=seconds(env, "COORD_DELAY_MS", 2.0),   # 일반 모드 회차 간격
-        WORKERS=4, START_WORKER=True)
+        FIGHT_DELAY=seconds(env, "FIGHT_DELAY_MS", 2.4),   # 토론에서 말풍선 사이의 기본 간격
+        CLOSE_DELAY=seconds(env, "CLOSE_DELAY_MS", 10.0),  # 토론을 끝내기 전에 끼어들 수 있게 두는 시간
+        WORKERS=4, START_WORKER=True,
+        LIVE_TURNS=True)  # 토론에서 다음에 누가 말할지를 그때그때 뽑는다 (시험에서는 꺼서 순서를 고정한다)
     if config:
         app.config.update(config)
     app.json.ensure_ascii = False
@@ -52,6 +55,8 @@ def create_app(config=None, *, model=None, places=None, hotels=None, geo=None, f
                               country=env.get("HOTELS_COUNTRY") or "kr", language=language)
     geo = geo or Geo(url=env.get("GEO_URL"), language=language, user_agent=env.get("GEO_USER_AGENT"))
     fx = fx or Fx(currency)
+    images = images or Images(env.get("SERPAPI_API_KEY") or env.get("SERPAPI_KEY") or "", language=language,
+                              user_agent=env.get("GEO_USER_AGENT"))
 
     try:
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip() or "development"
@@ -63,7 +68,8 @@ def create_app(config=None, *, model=None, places=None, hotels=None, geo=None, f
         release["revision"] = revision
     store = Store(c["DATABASE_URL"], room_limit=c["ROOM_LIMIT"], room_days=c["ROOM_DAYS"])
     agents = Agents(model)
-    flow = Workflow(store, agents, places, hotels, geo, fx, fight_delay=c["FIGHT_DELAY"], coord_delay=c["COORD_DELAY"])
+    flow = Workflow(store, agents, places, hotels, geo, fx, images, fight_delay=c["FIGHT_DELAY"],
+                    close_delay=c["CLOSE_DELAY"], rng=random.Random() if c["LIVE_TURNS"] else None)
     runner = Runner(store, flow.compiled, workers=c["WORKERS"])
     actions = Actions(store, agents, model, places, hotels, runner.wake.set)
     app.extensions.update(travel_store=store, travel_workflow=flow, travel_runner=runner, travel_actions=actions,

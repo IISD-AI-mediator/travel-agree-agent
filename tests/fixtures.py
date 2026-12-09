@@ -6,7 +6,8 @@
   want:오션뷰            → 원하는 것
   avoid:비행기           → 피하고 싶은 것 (조건 이름은 "비행기 제외")
   max:1박 요금:100000:원 → 숫자 한도
-개입: "loosen:0:120000" "to_flex:1" "to_must:0" "add" "tone:2" "intensity:9" "style:사투리" (세미콜론으로 여러 개)
+끼어들기: "set:0:120000" "to_flex:1" "to_must:0" "drop:0" "add:want:수영장" "tone:2" "intensity:9" "style:사투리"
+          "say:강릉을 밀어 줘" "say:검색:주차 요금" (세미콜론으로 여러 개. "검색:"으로 시작하는 부탁은 대리인이 웹 검색을 한다)
 """
 
 import logging
@@ -17,10 +18,11 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from travel_app import create_app
-from travel_app.domain import number
+from travel_app.domain import josa, number
 from travel_app.fx import Fx
 from travel_app.geo import Geo
 from travel_app.hotels import Hotels
+from travel_app.images import Images
 from travel_app.places import Places
 from travel_app.store import part_of
 from travel_app.view import build_view
@@ -41,7 +43,10 @@ DESTS = [
     _dest("d-jj", "전주", 35.82, 127.15, ["역사", "도시"], {"편도 이동 시간": 2}),
     _dest("d-jeju", "제주", 33.5, 126.53, ["바다", "산", "휴양", "비행기", "붐빔"], {"편도 이동 시간": 3.5}),
     _dest("d-gp", "가평", 37.83, 127.51, ["산", "휴양", "차 필요"], {"편도 이동 시간": 1.5}),
+    # 대리인들은 제안하지 않는 곳: 심판이 절충 후보를 찾을 때만 나온다
+    _dest("d-gj", "경주", 35.86, 129.22, ["역사", "바다", "도시"], {"편도 이동 시간": 2.5}),
 ]
+PROPOSED = DESTS[:6]
 ORIGIN = {"id": "o-seoul", "name": "서울", "lat": 37.56, "lng": 126.97}
 
 
@@ -81,6 +86,7 @@ def _raw(item, lat, lng):
             "location": {"latitude": lat, "longitude": lng},
             "primaryTypeDisplayName": {"text": (item.get("tags") or [""])[0]},
             "googleMapsUri": f'https://maps.example/{item["id"]}',
+            "webSource": {"url": f'https://web.example/{item["id"]}', "title": "가짜 검색 결과"},
             "rating": 4.3, "userRatingCount": 120, "businessStatus": "OPERATIONAL"}
 
 
@@ -196,8 +202,10 @@ class FakeModel:
 
     provider = "mock"
 
-    def __init__(self, *, calls=None, fail=None, forget=None, priced=False, edit=None, delay=0):
+    def __init__(self, *, calls=None, fail=None, forget=None, priced=False, edit=None, delay=0, stubborn=False, patience=0):
+        self.patience = patience  # 친구의 후보로 옮기기 전에 몇 번 더 맞서는가
         self.calls, self.fail, self.forget, self.priced, self.edit, self.delay = calls, fail, forget, priced, edit, delay
+        self.stubborn = stubborn  # True면 대리인이 끝까지 자기 후보만 민다 (합의가 안 되는 상황)
 
     def status(self):
         return {"ready": True, "provider": "mock", "text": "테스트용 가짜 AI"}
@@ -237,7 +245,7 @@ class FakeModel:
             for text, origin in parts for c in parse_conds(text)]}
 
     def proposeDestinations(self, p):
-        return {"destinations": [{"name": d["name"], "query": f'대한민국 {d["name"]}'} for d in DESTS]}
+        return {"destinations": [{"name": d["name"], "query": f'대한민국 {d["name"]}'} for d in PROPOSED]}
 
     def planSearch(self, p):
         return {"queries": [f'{p["dest"]} {"숙소" if p["stage"] == "stay" else "맛집"}']}
@@ -273,34 +281,238 @@ class FakeModel:
             f'({line["speaker"]} 강도{line["intensity"]} 말투{line["tone"]}'
             f'{" 직접:" + line["style"] if line.get("style") else ""}) {line["direction"]}')} for line in p["lines"]]}
 
+    def debateTurn(self, p):
+        """가짜 대리인: 내가 포기 못 하는 것을 지키는 곳을 밀고, 친구가 미는 곳이 그것을 지키면 그쪽으로 옮긴다.
+
+        친구가 방금 한 말을 받아치고, 차례가 거듭되면 공격 → 설득 → 거래 → 버티기로 수를 바꾼다.
+        설정 이름 · 숫자나 꼬리표는 말에 넣지 않는다 (말투는 talk()가 입힌다).
+        """
+        me = p["speaker"]
+        cands = {c["id"]: c for c in p["candidates"]}
+        by_name = {c["name"]: c["id"] for c in p["candidates"]}
+
+        def fine(cand):  # 내가 포기 못 하는 것과 어긋나지 않는다
+            return not any(c["firm"] and c["fit"] == "no" for c in cand["mine"])
+
+        notes = p["user_notes"]
+        search = next((note[3:].strip() for note in p["new_notes"] if note.startswith("검색:")), None)
+        if search and not p.get("looked_up"):
+            return {"messages": [], "to": "all", "move": "ask", "pick": "none", "card": "none", "lookup": search}
+        before = p["my_pick"] if p["my_pick"] != "none" else p["suggested_pick"]
+        pick = before
+        pushed = next((by_name[name] for note in notes for name in by_name if name in note), None)
+        theirs = [(o["name"], o["pick_id"]) for o in p["others"] if o["pick_id"] in cands]
+        if pushed:
+            pick = pushed
+        elif not self.stubborn and not p["opening"] and p["my_turns"] > self.patience:
+            if pick == "none" or not fine(cands[pick]) or any(fine(cands[i]) for _, i in theirs):
+                pick = next((i for _, i in theirs if fine(cands[i])), pick)
+        if pick == "none" or (pick in cands and not fine(cands[pick])):
+            pick = next((c["id"] for c in p["candidates"] if fine(c)), pick)
+        name = cands[pick]["name"] if pick in cands else None
+        good = next((c["want"] for c in cands[pick]["mine"] if c["fit"] == "yes"), None) if name else None
+        heard = p["heard"]
+        speaker = heard[-1]["who"] if heard else None
+        # 맞붙는 상대: 방금 말한 친구가 다른 곳을 밀면 그 친구, 아니면 다른 곳을 미는 아무나
+        rival = (next(((who, i) for who, i in theirs if who == speaker and i != pick), None)
+                 or next(((who, i) for who, i in theirs if i != pick), None))
+        lines, move, card, to = [], "hold", "none", (rival[0] if rival else speaker or "all")
+        if p.get("announce"):
+            lines.append("아 잠깐, 나 생각이 좀 바뀌었어")
+        if p.get("lookup_result"):
+            lines.append(f'방금 찾아봤는데, {p["lookup_result"]}')
+        if not name:
+            lines.append("음 난 아직 딱 끌리는 데가 없네")
+        elif p["opening"]:
+            move, card = "propose", pick
+            if rival:
+                lines.append(f'{rival[0]}, {cands[rival[1]]["name"]}도 나쁘진 않은데')
+            lines.append(f"나는 {name} 어때?")
+            if good:
+                lines.append(f"{good} 생각하면 거기만 한 데가 없어")
+        elif pick != before and before in cands:
+            move = "concede"
+            friend = next((who for who, i in theirs if i == pick), None)
+            to = friend or to
+            kept = next((c["want"] for c in cands[pick]["mine"] if c["firm"] and c["fit"] == "yes"), None)
+            lines.append(f'하... {friend + " 말 듣다 보니 " if friend else ""}{name}도 괜찮네')
+            if kept:
+                lines.append(f"{kept}만 되면 난 됐어")
+            lines.append(f'오케이, 나도 {josa(name, "으로/로")} 갈게')
+        elif rival:
+            who, place = rival[0], cands[rival[1]]["name"]
+            clash = sorted((c for c in cands[rival[1]]["mine"] if c["fit"] == "no"), key=lambda c: not c["firm"])
+            sells = [g for g in cands[pick]["good_for_others"] if g["who"] == who]
+            third = next((c for c in p["candidates"] if c["id"] not in (pick, rival[1]) and fine(c)
+                          and not any(bad["firm"] for bad in c["bad_for_others"])), None)
+            following = {"dest": "숙소", "stay": "음식점"}.get(p["stage"])
+            step = p["my_turns"] if clash else p["my_turns"] + 1
+            if step <= 1:
+                move = "attack"
+                if p.get("owed"):
+                    lines.append("저번엔 내가 접었잖아. 이번엔 내 차례야")
+                lines.append(f'{who}, {josa(place, "은/는")} 좀 아니지')
+                lines.append(f'거긴 {clash[0]["want"]} 안 되잖아' + (f'. {clash[0]["basis"]}' if clash[0].get("basis") else ""))
+                lines.append(f"난 {name} 못 놔")
+            elif step == 2:
+                move = "persuade"
+                if sells:
+                    lines.append(f'{who} 너 {sells[0]["want"]} 원한다며')
+                    lines.append(f'{josa(name, "은/는")} 그것도 돼' + (f'. {sells[0]["basis"]}' if sells[0].get("basis") else ""))
+                    lines.append("너한테도 손해 아니라니까")
+                else:
+                    lines.append(f"{who}, 아까 한 말 다시 생각해 봐")
+                    lines.append(f'{josa(place, "은/는")} 나한테 진짜 안 맞고, {josa(name, "은/는")} 너도 갈 만하잖아')
+            elif step == 3:
+                move = "propose"
+                if third:
+                    card = third["id"]
+                    lines.append(f'이러다 날 새겠다. 그럼 {third["name"]} 어때?')
+                    lines.append("거긴 너도 나도 크게 걸리는 게 없어")
+                elif following:
+                    lines.append(f"그럼 이렇게 하자. 이번엔 {name} 가고")
+                    lines.append(f"대신 {following}는 {who} 네 맘대로 골라")
+                else:
+                    lines.append(f"이번엔 {name} 가고, 다음 여행은 {who} 네가 정해")
+            else:
+                lines.append("난 할 말 다 했어. 심판한테 맡기자")
+        else:
+            lines.append(f"난 그대로 {name}!")
+        return {"messages": [talk(line, me, index + p["my_turns"]) for index, line in enumerate(lines[:3])],
+                "to": to, "move": move, "pick": pick, "card": card, "lookup": ""}
+
     def judge(self, p):
-        actions = p["allowed_actions"]
-        action = "recommend" if "recommend" in actions else "fight"
-        ids = p["ranked_ids"][:p["max_recommendations"]] if action == "recommend" else []
-        # 테스트 모델은 일관된 판정을 반환한다. 실제 실행은 모델의 Structured Output을 사용한다.
-        candidates = [c for c in p["candidates"] if not ids or c["id"] in ids]
-        evidence = [{"candidate": c["id"], "condition": c["checks"][0]["key"]}
-                    for c in candidates if c["checks"]][:4]
-        return {"action": action, "candidate_ids": ids, "turns": [],
-                "rationale": "검증표의 필수조건과 선호 일치도를 검토한 판정입니다.", "evidence": evidence}
+        """가짜 심판: 공정성 계산(analysis)의 순서를 따르고, 내려놓는 사람에게 돌려줄 것을 정한다"""
+        analysis = p["analysis"]
+        ids = analysis["fair_order"][:p["max_recommendations"]]
+        by_id = {c["id"]: c for c in p["candidates"]}
+        names = {part["id"]: part["name"] for part in p["participants"]}
+        rows = {row["id"]: row for row in analysis["per_candidate"]}
+
+        def label(ident, key):
+            return next(check["label"] for check in by_id[ident]["checks"] if check["key"] == key)
+
+        def losers(ident):
+            return [(person["participant"], key) for person in rows[ident]["people"] for key in person["firm_broken"]]
+
+        # 2 · 3순위는 1순위와 성격이 다른 대안으로: 내려놓는 사람이 같은 후보만 줄 세우지 않는다
+        ids, sides = [], set()
+        for strict in (True, False):
+            for ident in analysis["fair_order"]:
+                side = frozenset(pid for pid, _ in losers(ident))
+                if len(ids) < p["max_recommendations"] and ident not in ids and not (strict and side and side in sides):
+                    ids.append(ident)
+                    sides.add(side)
+        ids.sort(key=lambda ident: (ident != analysis["fair_order"][0], rows[ident]["firm_broken"]))
+        ranking = []
+        for ident in ids:
+            checks, lost = by_id[ident]["checks"], losers(ident)
+            if lost:
+                happy = [names[person["participant"]] for person in rows[ident]["people"] if not person["firm_broken"]]
+                why = (f'{names[lost[0][0]]} 님이 ‘{label(ident, lost[0][1])}’{josa(label(ident, lost[0][1]), "을/를")[-1]} 내려놓아야 해요.'
+                       + (f' 대신 {", ".join(happy)} 님이 꼭 바라는 건 다 지켜요.' if happy else ""))
+            else:
+                worst = min(rows[ident]["people"], key=lambda person: person["score"], default=None)
+                why = "아무도 꼭 바라는 걸 포기하지 않아도 돼요." + (
+                    f' {names[worst["participant"]]} 님이 조금 아쉽지만 대부분 맞아요.'
+                    if worst and worst["score"] < 1 and len(rows[ident]["people"]) > 1 else "")
+            ranking.append({
+                "candidate": ident, "why": why,
+                "reflected": list(dict.fromkeys(c["key"] for c in checks if c["status"] == "ok")),
+                "conceded": [{"condition": key, "how": "직접 확인이 필요해요" if status == "unknown" else "이건 내려놓아야 해요"}
+                             for key, status in dict.fromkeys((c["key"], c["status"]) for c in checks if c["status"] != "ok")]})
+        # 꼭 바라는 것끼리 부딪혀 지금 후보로는 누군가 포기해야 하면, 둘 다 되는 곳을 먼저 찾아본다
+        clash = list(dict.fromkeys(cond["label"] for issue in p["unresolved_issues"] for cond in issue["conditions"]
+                                   if cond["level"] == "must"))
+        if "search_compromise" in p["allowed_actions"] and ids and losers(ids[0]) and len(clash) > 1:
+            known = {c["name"] for c in p["candidates"]}
+            both = next((d for d in DESTS if d["name"] not in known and all(label in d["tags"] for label in clash)), None)
+            if p["stage"] == "dest" and both:
+                return {"action": "search_compromise", "candidate_ids": [], "ranking": [], "method": "new_option", "deals": [],
+                        "searches": [{"name": both["name"], "query": f'대한민국 {both["name"]}'}],
+                        "rationale": {"summary": f'{", ".join(clash)}{josa(clash[-1], "을/를")[-1]} 함께 채우는 곳을 더 찾아볼게요.',
+                                      "reasons": ["지금 후보로는 누군가 꼭 바라는 것을 포기해야 해요."], "checks": []}}
+        deals, reasons = [], []
+        found = bool(ids) and not by_id[ids[0]]["researched_by"] and p["compromise_search"] == "found"
+        if ids:
+            top, following = ids[0], analysis["next_stage"]
+            for pid, key in losers(top)[:3]:
+                kept = sum(1 for c in by_id[top]["checks"] if c["owner"] == pid and c["status"] == "ok")
+                deals.append({"who": pid, "gives": key, "gets": (
+                    f'다음 {STAGE_NAMES[following]}{josa(STAGE_NAMES[following], "을/를")[-1]} 정할 때 {names[pid]} 님 조건을 먼저 챙겨요'
+                    if following else f"{names[pid]} 님의 다른 조건 {kept}개는 지켰어요")})
+            fights = [f'{names[issue["against"]]} 님의 ‘{issue["conditions"][0]["label"]}’' for issue in p["unresolved_issues"][:2]]
+            reasons.append(f'{" · ".join(fights)} 때문에 의견이 갈렸어요.' if fights else "크게 부딪히는 조건은 없었어요.")
+            kept = ", ".join(f'{names[person["participant"]]} {person["firm_kept"]}' for person in rows[top]["people"])
+            reasons.append(f'꼭 바라는 것을 가장 덜 깨고, 가장 아쉬운 사람이 덜 아쉬운 순서로 봤어요 ({kept}).'[:140])
+            if analysis["owed"]:
+                reasons.append(f'앞에서 {", ".join(names[pid] for pid in analysis["owed"])} 님이 더 양보해서 이번엔 그쪽을 먼저 챙겼어요.')
+        if found:
+            reasons.insert(1, f'그래서 둘 다 되는 {josa(by_id[ids[0]]["name"], "을/를")} 새로 찾았어요.')
+            reasons = reasons[:3]
+        method = ("new_option" if found and not deals else "all_kept" if not deals
+                  else "compensation" if analysis["next_stage"] else "tradeoff")
+        return {"action": "recommend", "candidate_ids": ids, "searches": [], "ranking": ranking, "method": method, "deals": deals,
+                "rationale": {"summary": f'{josa(by_id[ids[0]]["name"], "을/를")} 1순위로 골랐어요.' if ids else "후보가 없어요.",
+                              "reasons": reasons or ["후보가 없어요."], "checks": []}}
+
+    def reflect(self, p):
+        why = {"vote": "절반을 넘게 승인받은 후보가 없었어요", "goal": "모두의 꼭 지켜요를 지키는 후보를 찾지 못했어요"}
+        reasons = [vote["reason"] for vote in p.get("votes", []) if vote.get("reason")]
+        return {"lesson": f'{p["attempt"]}번째 시도: {why.get(p["why"]["why"], "합의하지 못했어요")}.'
+                          + (f' 거부 이유: {" / ".join(reasons[:2])}.' if reasons else "") + " 조건을 좁혀 다시 물어요."}
 
     def parseIntervention(self, p):
         ops = []
         for token in (part.strip() for part in str(p["text"]).split(";")):
             if not token:
                 continue
-            op, a, b = ([part for part in token.split(":")] + [None, None])[:3]
-            if op == "loosen":
-                ops.append({"op": op, "cond": number(a), "value": number(b), "level": None})
-            elif op in ("to_flex", "to_must"):
-                ops.append({"op": op, "cond": number(a), "value": None, "level": None})
+            op, _, rest = token.partition(":")
+            a, _, b = rest.partition(":")
+            if op in ("set", "loosen"):
+                ops.append({"op": "set_limit", "cond": number(a), "value": number(b), "level": None, "text": None})
+            elif op in ("to_flex", "to_must", "drop"):
+                ops.append({"op": op, "cond": number(a), "value": None, "level": None, "text": None})
             elif op in ("tone", "intensity"):
-                ops.append({"op": op, "cond": -1, "value": None, "level": number(a)})
-            elif op == "style":
-                ops.append({"op": op, "cond": -1, "value": None, "level": None, "text": a})
-            else:
-                ops.append({"op": "add" if op == "add" else "other", "cond": -1, "value": None, "level": None})
+                ops.append({"op": op, "cond": -1, "value": None, "level": number(a), "text": None})
+            elif op in ("style", "add", "say"):
+                ops.append({"op": op, "cond": -1, "value": None, "level": None, "text": rest})
         return {"ops": ops}
+
+
+STAGE_NAMES = {"dest": "여행지", "stay": "숙소", "food": "음식점"}
+SATOORI = (("마!", "아이가"), ("아이고", "카이"), ("니 봐라,", "안 카나"))
+MZ = ("ㄹㅇ", "ㅋㅋ", "ㅇㅈ?")
+
+
+def talk(line, speaker, turn=0):
+    """가짜 말투: 실제 서비스에서는 AI가 말투를 입힌다. 여기서는 눈에 띄는 표시만 붙여 설정이 전달되는지 본다"""
+    style = speaker.get("style", "")
+    if "사투리" in style:
+        head, tail = SATOORI[turn % len(SATOORI)]
+        line = f"{head} {line} {tail}"
+    elif "mz" in style.casefold():
+        line = f"{line} {MZ[turn % len(MZ)]}"
+    elif style:
+        line = f"{line} ({style})"
+    if speaker["intensity"] >= 8:
+        line += "!!"
+    elif speaker["intensity"] <= 2:
+        line += "... 괜찮을까?"
+    return line
+
+
+def lookup_answer(question):
+    """가짜 실시간 웹 검색"""
+    return {"text": f"{question}: 확인했어요.", "source": {"url": "https://web.example/lookup", "title": "가짜 검색"}}
+
+
+def image_fetch(calls=None):
+    def fetch(kind, query):
+        if calls is not None:
+            calls.append((kind, query))
+        return f'https://img.example/{kind}/{len(query)}.jpg'
+    return fetch
 
 
 class Live:
@@ -319,19 +531,21 @@ class Live:
 class Context:
     """가짜 AI와 가짜 장소 데이터를 꽂은 앱 하나. 방은 임시 폴더의 SQLite에 저장한다"""
 
-    def __init__(self, *, priced=False, fight_delay=0.001, coord_delay=0.001, model=None, places=None, hotels=None,
-                 geo=None, fx=None, place_calls=None, geo_calls=None, hotel_calls=None, database=None, config=None,
-                 **ai):
+    def __init__(self, *, priced=False, fight_delay=0.001, close_delay=0.001, model=None, places=None, hotels=None,
+                 geo=None, fx=None, images=None, place_calls=None, geo_calls=None, hotel_calls=None, image_calls=None,
+                 database=None, config=None, **ai):
         self.folder = None if database else tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.database = database or str(Path(self.folder.name) / "rooms.sqlite")
         self.model = model or FakeModel(priced=priced, **ai)
-        self.places = places or Places(fetch=places_fetch(place_calls))
+        self.places = places or Places(fetch=places_fetch(place_calls), answer=lookup_answer)
         self.hotels = hotels or (Hotels(fetch=hotels_fetch(hotel_calls)) if priced else Hotels(""))
         self.geo = geo or Geo(fetch=geo_fetch(geo_calls))
         self.fx = fx or Fx(fetch=lambda: {"rates": {}, "date": "2026-11-27"})
-        self.app = create_app({"DATABASE_URL": self.database, "FIGHT_DELAY": fight_delay, "COORD_DELAY": coord_delay,
+        self.images = images or Images(fetch=image_fetch(image_calls))
+        self.app = create_app({"DATABASE_URL": self.database, "FIGHT_DELAY": fight_delay, "CLOSE_DELAY": close_delay, "LIVE_TURNS": False,
                                **(config or {})},
-                              model=self.model, places=self.places, hotels=self.hotels, geo=self.geo, fx=self.fx)
+                              model=self.model, places=self.places, hotels=self.hotels, geo=self.geo, fx=self.fx,
+                              images=self.images)
         self.store = self.app.extensions["travel_store"]
         self.actions = self.app.extensions["travel_actions"]
         self.runner = self.app.extensions["travel_runner"]
@@ -364,7 +578,8 @@ class Context:
     def setup(self, people, trip=None, title="테스트 여행"):
         """방을 만들고 참여자를 넣는다. 첫 사람이 방장"""
         room, host_key = self.open({"title": title, "origin": "서울", "trip": trip})
-        parts = [self.join(room, {"name": person["name"], "password": "1234", "wantFighter": person["fighter"],
+        people = [{"name": person} if isinstance(person, str) else person for person in people]
+        parts = [self.join(room, {"name": person["name"], "password": "1234",
                                   "hostKey": host_key if index == 0 else None})
                  for index, person in enumerate(people)]
         self.until(lambda: room["stages"]["dest"]["questions"])
@@ -398,6 +613,37 @@ class Context:
             hit = next((word for word in (levels or {}) if word in cond["label"]), None)
             self.act(room, part, "level", stage=stage, condId=cond["id"], level=levels[hit] if hit else default)
         self.act(room, part, "submit", stage=stage)
+
+    def start(self, room, parts, stage, said, levels=None, default="flex"):
+        """모두 조건을 내고(said: 사람 순서대로), 처음이면 입장을 마감하고 대리인을 설정한다 → 조사와 토론이 시작된다"""
+        for part, words in zip(parts, said):
+            self.answer(room, part, stage, words, levels, default)
+        if not room["closed"]:
+            self.act(room, parts[0], "close")
+        for part in parts:
+            if not part["persona"]["set"]:
+                self.act(room, part, "persona", intensity=5, tone=5)
+
+    def review(self, room, timeout=10):
+        """심판이 후보를 낼 때까지 기다린다 (HITL ②)"""
+        self.until(lambda: self.phase(room) == "review" or self.cur(room)["error"] or room["failed"], timeout)
+        return self.cur(room)["review"]
+
+    def vote(self, room, part, approve=True, reason=""):
+        """approve: True(모두 승인) · False(모두 거부) · 승인할 후보 id 목록"""
+        cands = self.cur(room)["review"]["cands"]
+        votes = {ident: (approve if isinstance(approve, bool) else ident in approve) for ident in cands}
+        self.act(room, part, "vote", votes=votes, reason=reason)
+
+    def decide(self, room, parts, stage, said, levels=None, default="flex"):
+        """한 항목을 끝까지: 조건 → 조사 → 토론 → 심판 → 모두 1순위를 승인"""
+        self.start(room, parts, stage, said, levels, default)
+        review = self.review(room)
+        assert review, self.cur(room)["error"]
+        for part in parts:
+            self.vote(room, part, [review["cands"][0]])
+        self.until(lambda: room["results"].get(stage))
+        return room["results"][stage]
 
 
 def soon(days=20):

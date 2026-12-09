@@ -12,7 +12,7 @@ class HttpTests(FlowCase, unittest.TestCase):
 
     def enter(self, name, room_id, **extra):
         response = self.client.post(f"/api/rooms/{room_id}/join",
-                                    json={"name": name, "password": "1234", "wantFighter": False, **extra})
+                                    json={"name": name, "password": "1234", **extra})
         self.assertEqual(response.status_code, 200)
         return {"X-Token": response.get_json()["token"]}
 
@@ -36,11 +36,12 @@ class HttpTests(FlowCase, unittest.TestCase):
         asked = self.client.get(f"/api/rooms/{room_id}/state?token={guest['X-Token']}").get_json()
         self.assertFalse(asked["me"]["isHost"])
         acted = self.client.post(f"/api/rooms/{room_id}/act", json={"type": "close"}, headers=host).get_json()
-        self.assertEqual((acted["ok"], acted["data"], acted["view"]["room"]["mode"]), (True, None, "normal"))
+        self.assertEqual((view["room"]["closed"], view["cur"]["phase"]), (False, "collect"))
+        self.assertEqual((acted["ok"], acted["data"], acted["view"]["room"]["closed"]), (True, None, True))
         # 화면은 상태를 짧은 주기로 다시 읽는다. stamp는 방이 바뀔 때마다 커져서, 늦게 온 오래된 응답을 가려낼 수 있다
         self.assertGreater(acted["view"]["stamp"], view["stamp"])
         again = self.client.get(f"/api/rooms/{room_id}/state", headers=guest).get_json()
-        self.assertEqual((again["room"]["mode"], again["stamp"] >= acted["view"]["stamp"]), ("normal", True))
+        self.assertEqual((again["room"]["closed"], again["stamp"] >= acted["view"]["stamp"]), (True, True))
         preview = self.client.post(f"/api/rooms/{room_id}/act", headers=host,
                                    json={"type": "preview", "intensity": 9, "tone": 1, "style": "사극 말투"}).get_json()
         self.assertIn("강도9 말투1 직접:사극 말투", preview["data"]["text"])

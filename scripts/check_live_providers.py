@@ -106,17 +106,20 @@ def main():
         step("필수조건 검증 — 실제 장소 데이터로 조건 판정", verify)
         if found.get("matrix"):
             def judge():
-                from travel_app.store import new_stage
-                from travel_app.supervisor import case_for
+                from travel_app.judge import case_for, goal_check
+                from travel_app.store import new_debate, new_stage
                 conds = [{**c, "vkey": c["key"], "id": c["key"], "pid": "p1", "level": "must"}
                          for c in found["conditions"]]
-                stage = {**new_stage("food"), "pool": found["cands"], "matrix": found["matrix"],
-                         "coord": {"round": 3, "declined": []}}
-                room = {"stageIdx": 2, "mode": "normal", "stages": {"food": stage},
+                stage = {**new_stage("food"), "pool": found["cands"], "matrix": found["matrix"], "debate": new_debate()}
+                room = {"stageIdx": 2, "origin": "서울", "picked": {"dest": dest}, "reflections": [],
+                        "stages": {"food": stage},
                         "parts": [{"id": "p1", "name": "연결 점검", "st": {"food": {"conds": conds}}}]}
-                result = agents.judge(case_for(room))
-                return f'{result["action"]}: {result["rationale"]}'
-            step("AI 판사 — 검증표를 근거로 다음 행동 선택", judge)
+                case = case_for(room)
+                result = agents.judge(case)
+                goal = goal_check(result, case) if result["action"] == "recommend" else None
+                return (f'{result["action"]} ({result["method"]}): {result["rationale"]}'
+                        + (f' / Goal 점검: G2={goal["G2"]} G3={goal["G3"]}' if goal else ""))
+            step("심판 에이전트 — 검증표를 근거로 후보 3곳과 근거 내기", judge)
 
     # 숙소: Google 호텔에서 2주 뒤 1박 요금을 받아, 여행지 안에 있는 곳을 고른다.
     if setup["hotels"]:

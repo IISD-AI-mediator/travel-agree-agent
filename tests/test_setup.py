@@ -1,4 +1,4 @@
-"""준비: 키 확인과 모드 결정."""
+"""준비: 키 확인과 입장 · 마감."""
 
 import json
 import unittest
@@ -29,26 +29,38 @@ class SetupTests(FlowCase, unittest.TestCase):
         self.assertIn("AI_PROVIDER=claude인데 ANTHROPIC_API_KEY가 비어 있어요",
                       build_model({"AI_PROVIDER": "claude"}).status()["text"])
 
-    def test_normal_mode_unless_everyone_wants_fighter(self):
+    def test_only_the_host_closes_entry_and_a_closed_room_takes_no_newcomers(self):
         ctx = self.use()
-        room, parts = ctx.setup([{"name": "가", "fighter": True}, {"name": "나", "fighter": False},
-                                 {"name": "다", "fighter": True}])
-        self.assertIsNone(ctx.view(room, parts[0])["room"]["mode"], "마감 전에는 모드를 알 수 없다")
+        room, parts = ctx.setup(["가", "나", "다"])
+        self.assertFalse(ctx.view(room, parts[0])["room"]["closed"])
         with self.assertRaisesRegex(Problem, "방을 만든 사람"):
             ctx.act(room, parts[1], "close")
         ctx.act(room, parts[0], "close")
-        self.assertEqual(room["mode"], "normal")
-        shown = json.dumps(ctx.view(room, parts[0])["room"], ensure_ascii=False)
-        self.assertNotIn("wantFighter", shown, "누가 원하지 않았는지는 전달되지 않는다")
+        self.assertTrue(room["closed"])
+        view = ctx.view(room, parts[1])
+        self.assertTrue(view["room"]["closed"])
+        # 흐름은 하나뿐이다: 모드를 고르거나 알리는 값은 방에도 화면에도 없다
+        self.assertNotIn("mode", room.load())
+        self.assertNotIn("mode", view["room"])
+        self.assertNotIn("wantFighter", json.dumps(view, ensure_ascii=False))
+        self.assertEqual(ctx.phase(room), "collect", "마감만으로는 조사를 시작하지 않는다 (조건과 대리인 설정을 기다린다)")
 
-        room, parts = ctx.setup([{"name": "가", "fighter": True}, {"name": "나", "fighter": True}])
-        ctx.act(room, parts[0], "close")
-        self.assertEqual(room["mode"], "fighter")
         with self.assertRaisesRegex(Problem, "마감"):
-            ctx.join(room, {"name": "늦은사람", "password": "1234", "wantFighter": True})
+            ctx.join(room, {"name": "늦은사람", "password": "1234"})
         with self.assertRaisesRegex(Problem, "비밀번호"):
-            ctx.join(room, {"name": "가", "password": "0000", "wantFighter": True})
-        self.assertEqual(ctx.join(room, {"name": "가", "password": "1234"}).id, parts[0].id)
+            ctx.join(room, {"name": "가", "password": "0000"})
+        # 이전 화면이 보내던 값(wantFighter)이 섞여 와도 무시하고 같은 자리로 돌아온다
+        again = ctx.join(room, {"name": "가", "password": "1234", "wantFighter": True})
+        self.assertEqual(again.id, parts[0].id)
+        self.assertNotIn("wantFighter", again.load())
+
+    def test_one_person_cannot_close_the_room(self):
+        ctx = self.use()
+        room, host_key = ctx.open({"title": "여행"})
+        host = ctx.join(room, {"name": "가", "password": "1234", "hostKey": host_key})
+        with self.assertRaisesRegex(Problem, "두 명 이상"):
+            ctx.act(room, host, "close")
+        self.assertFalse(room["closed"])
 
 
 if __name__ == "__main__":

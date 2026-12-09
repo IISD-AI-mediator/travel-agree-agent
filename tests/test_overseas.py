@@ -7,7 +7,7 @@ from travel_app.fx import Fx
 from travel_app.hotels import Hotels, HotelsError
 from travel_app.places import Places, for_ai
 
-TWO = [{"name": "가", "fighter": False}, {"name": "나", "fighter": False}]
+TWO = ["가", "나"]
 
 
 def priced(start, end, currency):
@@ -63,35 +63,25 @@ class OverseasTests(FlowCase, unittest.TestCase):
         ctx = self.use(priced=True, hotels=Hotels(fetch=over_limit), places=Places(fetch=abroad),
                        fx=Fx(fetch=lambda: {"rates": {"JPY": 0.1068}, "date": "2026-11-27"}))
         room, (a, b) = ctx.setup(TWO, {"checkIn": soon(), "nights": 1})
-        ctx.act(room, a, "close")
-        for part in (a, b):
-            ctx.answer(room, part, "dest", "want:바다")
-        ctx.until(lambda: ctx.phase(room) == "pick")
-        dest = ctx.view(room, a)["cur"]["pick"]["cands"][0]["id"]
-        for part in (a, b):
-            ctx.act(room, part, "picks", ids=[dest])
-        for part in (a, b):
-            ctx.act(room, part, "ack", stage="dest")
+        ctx.decide(room, (a, b), "dest", ["want:바다", "want:바다"])
 
-        for part in (a, b):
-            ctx.answer(room, part, "stay", "")
-        ctx.until(lambda: ctx.phase(room) == "pick")
+        ctx.start(room, (a, b), "stay", ["", ""])
+        review = ctx.review(room)
+        self.assertTrue(review, ctx.cur(room)["error"])
         pool = room["stages"]["stay"]["pool"]
         hotel = next((cand for cand in pool if "바다호텔" in cand["name"]), None)
         self.assertTrue(hotel and not hotel.get("stayPrice") and not room["stayPriced"],
                         "Google 호텔이 실패해도 숙소 후보는 나오고, 요금은 지어내지 않는다")
         self.assertTrue(any(cand["id"] == f's-{room["picked"]["dest"]["name"]}-4' for cand in pool),
                         "주소로 가를 수 없으면 지도 검색 결과가 퍼진 범위까지를 여행지로 본다")
-        stay = ctx.view(room, a)["cur"]["pick"]["cands"][0]["id"]
         for part in (a, b):
-            ctx.act(room, part, "picks", ids=[stay])
-        for part in (a, b):
-            ctx.act(room, part, "ack", stage="stay")
+            ctx.vote(room, part, [review["cands"][0]])
+        ctx.until(lambda: room["results"].get("stay"))
+        self.assertEqual(room["results"]["stay"]["candId"], review["cands"][0])
 
-        for part in (a, b):
-            ctx.answer(room, part, "food", "")
-        ctx.until(lambda: ctx.phase(room) == "pick")
-        food = ctx.view(room, a)["cur"]["pick"]["cands"][0]
+        ctx.start(room, (a, b), "food", ["", ""])
+        self.assertTrue(ctx.review(room), ctx.cur(room)["error"])
+        food = ctx.view(room, a)["cur"]["review"]["ranking"][0]["cand"]
         self.assertIn("약 18,700~28,100원", food["sub"])
         self.assertIn(["가격대", "2,000~3,000 JPY (약 18,700~28,100원)"], food["facts"])
         self.assertRegex(food["priceNote"], "11월 27일 환율")
