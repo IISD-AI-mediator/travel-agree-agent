@@ -26,7 +26,7 @@ from . import decisions
 from .domain import STAGE_LABEL, Problem, josa
 from .geo import GeoError, in_area
 from .hotels import HotelsError
-from .judge import case_for, earlier_concessions, goal_check, grounded, second_thought
+from .judge import case_for, earlier_concessions, goal_check, grounded, second_thought, settle
 from .models import ModelError
 from .places import PlacesError, distance_km
 from .store import (DEST_COUNT, MAX_RETRIES, MAX_ROUNDS, PICK_SIZE, PLACE_COUNT, REGION_KM, RESEARCH_PICKS, STAY_POOL,
@@ -88,8 +88,10 @@ def _same(name):
 
 
 class Workflow:
-    def __init__(self, store, agents, places, hotels, geo, fx, images, *, fight_delay=2.4, close_delay=10.0):
+    def __init__(self, store, agents, places, hotels, geo, fx, images, *, fight_delay=2.4, close_delay=10.0, rng=None):
         self.store, self.agents = store, agents
+        # rng: 다음에 누가 말할지를 뽑는 난수. None이면 가장 말하고 싶은 사람이 말한다 (시험에서 순서를 고정할 때)
+        self.rng = rng
         self.places, self.hotels, self.geo, self.fx, self.images = places, hotels, geo, fx, images
         self.fight_delay, self.close_delay = max(0, fight_delay), max(0, close_delay)
         self.personal = self.build_personal_agent()
@@ -482,7 +484,10 @@ class Workflow:
                 # 조사가 끝났다: 토론을 연다. 첫 라운드는 전원이 자기가 조사한 후보를 들고 한 명씩 말한다
                 # 앞 항목에서 더 많이 양보한 사람이 먼저 말한다
                 owed = [pid for pid in earlier_concessions(room, sk)[1] if pid in pids]
-                stage["debate"] = {**new_debate(), "round": 1, "turns": [*owed, *(pid for pid in pids if pid not in owed)]}
+                # 순서는 정해 두지 않는다: 첫마디만 정하고(양보한 사람이 있으면 그 사람), 그 뒤로는 말하고 싶은 사람이 말한다
+                first = owed[0] if owed else self.rng.choice(pids) if self.rng else pids[0]
+                stage["debate"] = {**new_debate(), "round": 1, "turns": [first], "parties": list(pids),
+                                   "left": (2 if self.rng else 1) * len(pids) - 1}
                 stage["phase"] = "debate"
                 say(room, sk, {"who": "coord", "text": (
                     f'{josa(STAGE_LABEL[sk], "을/를")} 정할게요. 대리인들이 조사한 후보는 {len(stage["pool"])}곳이에요. '
@@ -524,7 +529,8 @@ class Workflow:
             if len(order) > 1 and order[0] == spoke_last:  # 방금 말한 사람이 또 먼저 말하지 않게 한다
                 order = [*order[1:], order[0]]
             # 한 사람이 세 번까지 받아칠 수 있다 (공격 → 설득 → 거래)
-            debate["turns"], debate["left"], debate["holds"] = order[:1], TURNS_EACH * len(debate["parties"]) - 1, 0
+            first = self.next_speaker(room, sk, debate["parties"], lean=order[0]) if self.rng else order[0]
+            debate["turns"], debate["left"], debate["holds"] = [first], TURNS_EACH * len(debate["parties"]) - 1, 0
             if issues:
                 lines = [f'{josa(cands[issue["cand"]]["name"], "은/는")} {names[issue["against"]]} 님이 바라는 '
                          f'‘{issue["conds"][0]["label"]}’{"과" if _batchim(issue["conds"][0]["label"]) else "와"} 안 맞아요'
@@ -598,6 +604,8 @@ class Workflow:
             "my_lines": [m["text"] for m in debate["msgs"] if m["who"] == part["id"]][-8:],
             "my_turns": sum(1 for m in debate["msgs"] if m["who"] == part["id"] and m.get("move")),
             "turns_left": debate.get("left", 0),
+            # 아무도 대꾸하기 전에 내가 한마디 더 얹는 차례인가
+            "following_up": (debate.get("last") or {}).get("who") == part["id"],
             # 앞 항목에서 내가 내려놓은 것: 이번에 돌려받자고 말할 수 있다
             "gave_up_before": [f'{STAGE_LABEL[item["stage"]]}: {item["label"]}' for item in gave.get(part["id"], [])],
             "owed": part["id"] in owed,
@@ -652,7 +660,11 @@ class Workflow:
             if quoted and not turn["opening"]:
                 current["queue"][1 if looked else 0]["re"] = {"who": to_pid, "text": quoted[:60]}
             current["queue"][-1]["move"] = out["move"]
-            current["last"] = {"who": pid, "to": to_pid, "move": out["move"]}
+            before = current.get("last") or {}
+            current["turn_no"] = current.get("turn_no", 0) + 1
+            current.setdefault("spoke", {})[pid] = current["turn_no"]
+            current["last"] = {"who": pid, "to": to_pid, "move": out["move"],
+                               "streak": before.get("streak", 0) + 1 if before.get("who") == pid else 1}
             current["holds"] = current.get("holds", 0) + 1 if out["move"] == "hold" else 0
             if out["pick"]:  # 미는 후보는 말을 다 한 뒤에 바뀐다 (말하기 전에 화면에 먼저 보이지 않게 한다)
                 current["queue"][-1]["pick"] = out["pick"]
@@ -666,7 +678,7 @@ class Workflow:
 
     def pause(self, text):
         """말풍선 사이의 틈: 읽고 쓰는 시간만큼, 긴 말일수록 조금 더 둔다"""
-        return self.fight_delay * (0.5 + min(len(text), 90) / 75)
+        return self.fight_delay * (0.5 + min(len(text), 90) / 75) * (self.rng.uniform(0.7, 1.35) if self.rng else 1)
 
     def speak(self, snapshot):
         """말풍선 하나를 대화방에 내보낸다"""
@@ -685,22 +697,43 @@ class Workflow:
                 if decisions.agreed(debate["picks"], pids) or debate.get("holds", 0) >= len(parties):
                     debate["left"] = 0
                 else:
-                    debate["turns"] = [self.next_speaker(debate, parties)]
+                    debate["turns"] = [self.next_speaker(room, sk, parties)]
                     debate["left"] -= 1
             # 남은 말풍선이 있으면 이어서, 없으면 다음 사람이 읽고 답할 틈을 둔다
-            room["next_at"] = time.time() + (self.pause(debate["queue"][0]["text"]) if debate["queue"]
-                                             else self.fight_delay * 0.6)
+            # 사람마다 답하는 속도가 다르다: 틈의 길이도 그때그때 다르게 둔다
+            gap = self.fight_delay * (self.rng.uniform(0.25, 1.3) if self.rng else 0.6)
+            room["next_at"] = time.time() + (self.pause(debate["queue"][0]["text"]) if debate["queue"] else gap)
         return apply
 
-    @staticmethod
-    def next_speaker(debate, parties):
-        """방금 지목받은 사람이 받아친다. 지목이 없으면 맞붙는 사람 중 가장 오래 말하지 않은 사람"""
+    def next_speaker(self, room, sk, parties, lean=None):
+        """다음에 누가 말할까. 순서는 정해져 있지 않다: 사람마다 '지금 말하고 싶은 정도'를 재고 그 크기만큼의 확률로 뽑는다.
+
+        지목받은 사람은 대꾸하고 싶고, 오래 조용했던 사람과 아직 한마디도 안 한 사람은 끼어들고 싶고,
+        주장이 센 사람은 더 자주 끼어든다. 방금 말한 사람이 한마디 더 얹을 수도 있다 (연달아 두 번까지).
+        lean: 이번에 먼저 말할 만한 사람 (쟁점에서 반대하는 쪽). rng가 없으면 가장 말하고 싶은 사람이 말한다.
+        """
+        debate = room["stages"][sk]["debate"]
         last = debate.get("last") or {}
-        if last.get("to") in parties and last["to"] != last.get("who"):
-            return last["to"]
-        spoke = {m["who"]: m["id"] for m in debate["msgs"] if m["kind"] == "agent"}
-        waiting = [pid for pid in parties if pid != last.get("who")] or parties
-        return min(waiting, key=lambda pid: spoke.get(pid, 0))
+        spoke, turn_no = debate.get("spoke") or {}, debate.get("turn_no", 0)
+        intensity = {part["id"]: part["persona"].get("intensity", 5) for part in room["parts"]}
+        silent = [pid for pid in parties if pid not in spoke]
+        if silent and debate.get("left", 0) <= len(silent):  # 아직 한마디도 못 한 사람이 있으면 남은 차례는 그 사람들 것이다
+            parties = silent
+        urge = {}
+        for pid in parties:
+            if pid == last.get("who"):
+                want = 0.8 if last.get("streak", 1) < 2 and len(parties) > 1 else 0.0
+            else:
+                want = 1.0 + 0.4 * min(turn_no - spoke.get(pid, 0), 4)
+                want += 3.0 if pid not in spoke else 0.0
+                want += 2.5 if pid == last.get("to") else 0.0
+                want += 1.0 if pid == lean else 0.0
+            urge[pid] = want * (0.6 + 0.08 * intensity.get(pid, 5))
+        if not any(urge.values()):
+            return parties[0]
+        if self.rng is None:
+            return max(parties, key=lambda pid: urge[pid])
+        return self.rng.choices(parties, weights=[urge[pid] for pid in parties])[0]
 
     # ---------- judge (심판 SubGraph): evaluate → (compromise) → select_top3 → Goal 점검 ----------
 
@@ -714,9 +747,10 @@ class Workflow:
                 doubt = second_thought(verdict, case)
                 if doubt:  # 누가 봐도 더 나은 후보를 제쳤으면 이유를 대거나 순서를 바꾸게 한다
                     verdict = self.agents.judge({**case, "allowed_actions": ["recommend"], "review_note": doubt})
+                verdict = settle(verdict, case)  # 대리인들이 합의했으면 그곳이 1순위다 (심판은 정리만 한다)
                 goal = goal_check(verdict, case)
                 if not goal["goal_met"]:  # 근거 인용이 빠졌으면 한 번 더 묻는다
-                    verdict = self.agents.judge({**case, "allowed_actions": ["recommend"]})
+                    verdict = settle(self.agents.judge({**case, "allowed_actions": ["recommend"]}), case)
                     goal = goal_check(verdict, case)
         else:
             goal = {"G2": False, "G3": False, "goal_met": False, "detail": "출처가 확인된 후보가 없어요."}

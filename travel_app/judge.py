@@ -23,6 +23,7 @@ METHODS = {
     "tradeoff": "서로 조금씩 내려놓는 절충",
     "compensation": "이번에 양보하고 다음에 돌려받는 절충",
     "new_option": "새로 찾은 절충 후보",
+    "agreed": "대리인들이 대화로 합의한 곳",
 }
 
 
@@ -82,6 +83,7 @@ def case_for(room):
     names = {part["id"]: part["name"] for part in room["parts"]}
     by_id = {cand["id"]: cand for cand in pool}
     eligible = [cand for cand in pool if grounded(cand)]
+    analysis = analysis_for(room, sk, eligible)
     compromise = stage["compromise"]
     picked = room.get("picked") or {}
     ranked = decisions.rank_by_score(matrix, eligible, conds)
@@ -100,7 +102,9 @@ def case_for(room):
     issues = decisions.find_issues(matrix, by_id, conds_by_pid(room, sk), debate["picks"])
     return {
         "stage": sk, "attempt": stage["attempt"] + 1, "max_attempts": MAX_RETRIES,
-        "allowed_actions": ["recommend", *([] if compromise else ["search_compromise"])],
+        # 심판의 분기: 대리인들이 대화로 합의했으면 정리만 하고(summarize), 맞선 채 끝났으면 절충안을 낸다(mediate)
+        "mode": "summarize" if analysis["agreed_in_debate"] else "mediate",
+        "allowed_actions": ["recommend", *([] if compromise or analysis["agreed_in_debate"] else ["search_compromise"])],
         "candidates": candidates,
         "region": {"origin": room.get("origin"), "dest": (picked.get("dest") or {}).get("name"),
                    "stay": (picked.get("stay") or {}).get("name")},
@@ -118,7 +122,7 @@ def case_for(room):
         # move: 대리인이 그 말로 한 일 (attack 공격 · persuade 설득 · propose 제안 · concede 양보 · ask 질문 · hold 버팀)
         "discussion": [{"speaker": m["who"], "text": m["text"], **({"move": m["move"]} if m.get("move") else {})}
                        for m in debate["msgs"][-80:] if m["kind"] in ("agent", "change")],
-        "analysis": analysis_for(room, sk, eligible),
+        "analysis": analysis,
     }
 
 
@@ -214,13 +218,12 @@ def second_thought(verdict, case):
     names = {c["id"]: c["name"] for c in case["candidates"]}
     top = rows.get(verdict["candidate_ids"][0])
     best = rows.get(case["analysis"]["fair_order"][0]) if case["analysis"]["fair_order"] else None
-    agreed = rows.get(case["analysis"].get("agreed_in_debate"))
-    if agreed and agreed["firm_broken"] <= (best["firm_broken"] if best else 0):
-        # 사람들이 대화로 이른 합의가 누구의 꼭 지켜요도 더 깨지 않으면 그 합의가 먼저다
-        if top and top["id"] == agreed["id"]:
+    agreed = case["analysis"].get("agreed_in_debate")
+    if agreed:  # 합의했으면 심판은 정리만 한다: 1순위는 합의한 곳이어야 한다
+        if verdict["candidate_ids"][0] == agreed:
             return None
-        return (f'대리인들이 토론 끝에 모두 {names[agreed["id"]]}(으)로 의견을 모았고, 그곳은 꼭 지켜요를 더 깨지 않는다. '
-                "조건표에 없는 사정(거리, 사용자의 부탁 등)으로 이른 합의도 존중해 그곳을 1순위로 둔다.")
+        return (f'대리인들이 대화로 이미 {names[agreed]}(으)로 합의했다. 심판은 새 절충안을 내지 않고 정리만 한다. '
+                f'{names[agreed]}을(를) 1순위로 두고 합의에 이른 이유를 정리한다.')
     if not top or not best or top["id"] == best["id"]:
         return None
     if top["dominated_by"]:
@@ -230,6 +233,18 @@ def second_thought(verdict, case):
         return (f'{names[best["id"]]}은(는) 꼭 지켜요를 {best["firm_broken"]}개만 깨는데 1순위 {names[top["id"]]}은(는) '
                 f'{top["firm_broken"]}개를 깬다. 그래도 이 순서여야 하는 이유가 없으면 순서를 바꾼다.')
     return None
+
+
+def settle(verdict, case):
+    """합의한 토론(mode = summarize)의 판단을 다듬는다: 합의한 곳이 1순위이고, 절충 방식은 '대화로 합의'다"""
+    agreed = case["analysis"].get("agreed_in_debate")
+    if not agreed or verdict["action"] != "recommend" or agreed not in verdict["candidate_ids"]:
+        return verdict
+    ids = [agreed, *(ident for ident in verdict["candidate_ids"] if ident != agreed)]
+    moved = ids != verdict["candidate_ids"]
+    rows = {row["id"]: row for row in verdict["ranking"]}
+    return {**verdict, "candidate_ids": ids, "ranking": [rows[ident] for ident in ids], "method": "agreed",
+            "deals": [] if moved else verdict["deals"]}
 
 
 def goal_check(verdict, case):

@@ -542,7 +542,7 @@ class Context:
         self.geo = geo or Geo(fetch=geo_fetch(geo_calls))
         self.fx = fx or Fx(fetch=lambda: {"rates": {}, "date": "2026-11-27"})
         self.images = images or Images(fetch=image_fetch(image_calls))
-        self.app = create_app({"DATABASE_URL": self.database, "FIGHT_DELAY": fight_delay, "CLOSE_DELAY": close_delay,
+        self.app = create_app({"DATABASE_URL": self.database, "FIGHT_DELAY": fight_delay, "CLOSE_DELAY": close_delay, "LIVE_TURNS": False,
                                **(config or {})},
                               model=self.model, places=self.places, hotels=self.hotels, geo=self.geo, fx=self.fx,
                               images=self.images)

@@ -2,6 +2,7 @@
 
 import logging
 import os
+import random
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -39,7 +40,8 @@ def create_app(config=None, *, model=None, places=None, hotels=None, geo=None, f
         ROOM_LIMIT=int(env.get("ROOM_LIMIT") or "200"), ROOM_DAYS=float(env.get("ROOM_DAYS") or "7"),
         FIGHT_DELAY=seconds(env, "FIGHT_DELAY_MS", 2.4),   # 토론에서 말풍선 사이의 기본 간격
         CLOSE_DELAY=seconds(env, "CLOSE_DELAY_MS", 10.0),  # 토론을 끝내기 전에 끼어들 수 있게 두는 시간
-        WORKERS=4, START_WORKER=True)
+        WORKERS=4, START_WORKER=True,
+        LIVE_TURNS=True)  # 토론에서 다음에 누가 말할지를 그때그때 뽑는다 (시험에서는 꺼서 순서를 고정한다)
     if config:
         app.config.update(config)
     app.json.ensure_ascii = False
@@ -67,7 +69,7 @@ def create_app(config=None, *, model=None, places=None, hotels=None, geo=None, f
     store = Store(c["DATABASE_URL"], room_limit=c["ROOM_LIMIT"], room_days=c["ROOM_DAYS"])
     agents = Agents(model)
     flow = Workflow(store, agents, places, hotels, geo, fx, images, fight_delay=c["FIGHT_DELAY"],
-                    close_delay=c["CLOSE_DELAY"])
+                    close_delay=c["CLOSE_DELAY"], rng=random.Random() if c["LIVE_TURNS"] else None)
     runner = Runner(store, flow.compiled, workers=c["WORKERS"])
     actions = Actions(store, agents, model, places, hotels, runner.wake.set)
     app.extensions.update(travel_store=store, travel_workflow=flow, travel_runner=runner, travel_actions=actions,

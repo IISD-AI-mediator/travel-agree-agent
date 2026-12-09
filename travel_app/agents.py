@@ -132,7 +132,7 @@ class Agents:
                       "rationale": obj({"summary": STR, "reasons": arr(STR), "checks": arr(STR)}),
                       "ranking": arr(obj({"candidate": STR, "why": STR, "reflected": arr(STR),
                                           "conceded": arr(obj({"condition": STR, "how": STR}))})),
-                      "method": one_of("all_kept", "tradeoff", "compensation", "new_option"),
+                      "method": one_of("all_kept", "tradeoff", "compensation", "new_option", "agreed"),
                       "deals": arr(obj({"who": STR, "gives": STR, "gets": STR})),
                       "searches": arr(obj({"name": STR, "query": STR}))})
         out = self.model.generate(

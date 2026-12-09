@@ -466,8 +466,60 @@ class SmartJudgeTests(FlowCase, unittest.TestCase):
         verdict = lambda top: {"action": "recommend", "candidate_ids": [top, "y" if top == "x" else "x"]}
         self.assertIn("경주", second_thought(verdict("x"), case), "점수가 더 높아도 합의한 곳을 제치면 다시 묻는다")
         self.assertIsNone(second_thought(verdict("y"), case), "합의한 곳이 1순위면 그대로 둔다")
-        case["analysis"]["per_candidate"][1]["firm_broken"] = 1
-        self.assertIsNone(second_thought(verdict("x"), case), "합의한 곳이 꼭 지켜요를 더 깨면 합의를 앞세우지 않는다")
+        case["analysis"]["agreed_in_debate"] = None
+        self.assertIsNone(second_thought(verdict("x"), case), "합의가 없으면 공정한 순서의 1순위를 그대로 둔다")
+
+    def test_judge_only_summarizes_an_agreement_and_mediates_a_standoff(self):
+        from travel_app.judge import case_for
+        cases = []
+        ctx = self.use(edit=lambda task, payload, out: cases.append(payload) if task == "judge" else None)
+        room, (a, b) = ctx.setup(["가", "나"])
+        ctx.start(room, (a, b), "dest", ["want:바다", "want:바다"], default="must")
+        ctx.review(room)
+        agreed = case_for(room.load())
+        self.assertEqual(agreed["mode"], "summarize", "대화로 합의했으면 심판은 정리만 한다")
+        self.assertEqual(agreed["allowed_actions"], ["recommend"], "합의했으면 절충 후보를 찾지 않는다")
+        verdict = ctx.cur(room)["judge"]
+        self.assertEqual(verdict["candidate_ids"][0], agreed["analysis"]["agreed_in_debate"])
+        self.assertEqual(verdict["method"], "agreed")
+
+        ctx2 = self.use(stubborn=True)
+        room2, (c, d) = ctx2.setup(["다", "라"])
+        ctx2.start(room2, (c, d), "dest", ["want:바다", "want:역사"], default="must")
+        ctx2.review(room2)
+        standoff = case_for(room2.load())
+        self.assertEqual(standoff["mode"], "mediate", "맞선 채 끝났으면 심판이 절충안을 낸다")
+        self.assertIsNone(standoff["analysis"]["agreed_in_debate"])
+        self.assertNotEqual(ctx2.cur(room2)["judge"]["method"], "agreed")
+
+    def test_who_speaks_next_is_not_scripted(self):
+        import random
+        from travel_app.graph import Workflow
+        parts = [{"id": pid, "persona": {"intensity": 5}} for pid in "abc"]
+
+        def run(seed, turns=40):
+            flow = Workflow.__new__(Workflow)
+            flow.rng = random.Random(seed)
+            debate = {"left": turns, "last": {}, "spoke": {}, "turn_no": 0}
+            room = {"parts": parts, "stages": {"dest": {"debate": debate}}}
+            order = []
+            for _ in range(turns):
+                who = flow.next_speaker(room, "dest", ["a", "b", "c"])
+                last = debate["last"]
+                debate["turn_no"] += 1
+                debate["spoke"][who] = debate["turn_no"]
+                debate["last"] = {"who": who, "to": None, "streak": last.get("streak", 0) + 1 if last.get("who") == who else 1}
+                debate["left"] -= 1
+                order.append(who)
+            return "".join(order)
+
+        orders = {run(seed) for seed in range(8)}
+        self.assertGreater(len(orders), 4, "순서는 그때그때 다르다")
+        for order in orders:
+            self.assertEqual(set(order[:8]), set("abc"), "아직 말하지 않은 사람이 곧 끼어든다")
+            self.assertFalse(any(x * 3 in order for x in "abc"), "한 사람이 세 번 연달아 말하지는 않는다")
+        self.assertTrue(any(x * 2 in order for order in orders for x in "abc"), "한마디 더 얹을 때도 있다")
+        self.assertTrue(any(order[:3] != "abc" for order in orders))
 
     def test_judge_is_asked_again_when_it_ranks_a_worse_place_first(self):
         asked = []
@@ -495,7 +547,7 @@ class SmartJudgeTests(FlowCase, unittest.TestCase):
         self.assertIsNone(asked[0])
         self.assertTrue(asked[1], "무엇이 이상한지 짚어서 다시 묻는다")
         verdict = ctx.cur(room)["judge"]
-        self.assertEqual(verdict["method"], "all_kept")
+        self.assertEqual(verdict["method"], "agreed", "둘 다 같은 곳을 밀었으므로 합의한 곳을 정리한다")
 
 
 def part_conds(room, part):
