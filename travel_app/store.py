@@ -1,7 +1,14 @@
 """One short transaction per room update. SQLite and PostgreSQL persist the same room state.
 
-01 방 만들기 → 02 초대·입장 → (03 의견 입력 → 04 내 조건 확인 → 05 후보 탐색·검증·조율 → 06 결과) × 여행지·숙소·음식점
-말하고 듣는 일과 판정은 AI Agent가, 장소 데이터는 장소 API가, 필수조건과 허용 후보 검증은 코드가 맡는다.
+방(room)이 LangGraph의 State다. 방 코드가 thread_id이고, 이 저장소가 Checkpointer 역할을 한다.
+항목(여행지 → 숙소 → 음식점)마다 아래 순서로 돈다 (docs/langraph):
+
+  planner → [HITL ① 조건 입력] → personal_agent × N (조사) → supervisor ⇄ personal_agent (토론)
+          → judge → [HITL ② 승인 / 거부] → advance | reflect
+
+State 이름과의 대응: stageIdx = item_index, stage.attempt = retry_count, debate.round = debate_round,
+part.st[항목].conds = conditions, stage.pool = pool, debate.msgs = debate_log, stage.judge = final_candidates,
+review.votes = votes, room.reflections = reflections, room.picked = confirmed.
 """
 
 import copy
@@ -16,21 +23,23 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import decisions
-from .domain import STAGES, Problem, half_up, limit_label, number
+from .domain import STAGES, STAGE_LABEL, Problem, half_up, josa, limit_label, number
 from .hotels import add_days
-from .notices import notice
 
-MAX_ROUNDS = 3     # 일반 모드 조율 횟수
-MAX_BEATS = 40     # 파이터 모드 안전장치
-MAX_DISCUSSION_ROUNDS = 6  # 판사가 추가 대화를 요청할 수 있는 횟수
-PICK_SIZE = 5      # 일반 모드에서 보여 주는 추천 후보 수
-FIGHT_PICK_SIZE = 3
-DEST_COUNT = 8     # 여행지 후보 수
-PLACE_COUNT = 10   # 숙소 · 음식점 후보 수
-STAY_POOL = 24     # 숙박 요금을 조회할 때 먼저 모으는 숙소 수 (요금이 확인된 곳을 앞세워 PLACE_COUNT곳으로 줄인다)
-REGION_KM = 12     # 주소로 여행지 안인지 알 수 없는 숙소는 중심에서 이 거리 안일 때만 받는다
-MAX_ADULTS = 4     # 숙박 요금을 조회하는 기준 인원의 상한 (객실 1개 기준)
-MAX_SESSIONS = 8   # 한 참여자가 다시 입장해 받을 수 있는 접속 수
+MAX_ROUNDS = 3         # 토론 라운드의 상한 (debate_round == max_rounds면 토론을 끝낸다)
+MAX_RETRIES = 3        # 한 항목을 시도하는 횟수의 상한 (retry_count == max_retries면 확정하지 않고 끝낸다)
+PICK_SIZE = 3          # 심판이 고르는 후보 수
+DEST_COUNT = 8         # 여행지 후보 수
+PLACE_COUNT = 10       # 숙소 · 음식점 후보 수
+RESEARCH_PICKS = {"dest": 4, "stay": 5, "food": 5}  # 대리인 한 명이 조사해서 토론에 들고 오는 후보 수
+STAY_POOL = 24         # 숙박 요금을 조회할 때 먼저 모으는 숙소 수
+REGION_KM = 12         # 주소로 여행지 안인지 알 수 없는 숙소는 중심에서 이 거리 안일 때만 받는다
+MAX_ADULTS = 4         # 숙박 요금을 조회하는 기준 인원의 상한 (객실 1개 기준)
+MAX_SESSIONS = 8       # 한 참여자가 다시 입장해 받을 수 있는 접속 수
+MAX_INTERVENTIONS = 3  # 한 항목에서 토론에 끼어들 수 있는 횟수
+HOLD_SECONDS = 8       # 사용자가 글을 쓰는 동안 대화를 멈춰 두는 시간 (화면이 주기적으로 다시 알린다)
+HOLD_LIMIT = 90        # 한 번에 멈춰 둘 수 있는 가장 긴 시간
+HOLD_COOLDOWN = 30     # 그 시간을 다 쓴 사람이 다시 멈출 수 있을 때까지의 시간
 
 ROOM_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -49,19 +58,46 @@ def password_hash(salt, password):
 
 def new_stage(key):
     return {
-        "key": key, "phase": "collect",  # collect → search → coord|fight → pick → (relax|tie|nomatch) → done
-        "questions": None,               # 질문 설계 Agent가 만든 질문지
-        "pool": [],                      # 후보 탐색 Agent가 장소 API에서 가져온 후보
-        "matrix": {},                    # 필수조건 검증 결과: 후보 id → {조건 vkey → {status, value, basis}}
-        "search": None, "error": None,
-        "coord": None, "fight": None, "pick": None, "relax": None, "tie": None, "nomatch": None,
-        "ranking": None, "result": None, "judge": None, "judgePending": False,
+        "key": key,
+        "phase": "collect",   # collect → research → debate → judge → review → advance → done  (· reflect → collect)
+        "attempt": 0,         # retry_count
+        "questions": None,    # planner가 만든 공통 질문
+        "pool": [],           # 대리인들이 조사한 후보를 supervisor가 합친 목록
+        "matrix": {},         # 조건 검증표: 후보 id → {조건 vkey → {status, value, basis}}
+        "research": None,     # {status: 'run' | 'verify' | 'done'}
+        "reverify": False,    # 토론 중 조건이 바뀌어 검증표에 빈칸이 생겼다
+        "debate": None,       # 토론 기록과 진행 상태 (new_debate)
+        "judge": None,        # 심판의 판단: 후보 3곳과 근거
+        "compromise": None,   # 심판이 요청한 절충 후보 검색
+        "review": None,       # HITL ②: {cands, votes: {pid: {후보 id: bool}}, reasons: {pid: 글}}
+        "reflect": None,      # 다시 계획해야 하는 이유: {why: 'goal' | 'vote', ...}
+        "winner": None,       # 승인 집계로 정해진 후보 (advance가 확정한다)
+        "error": None, "result": None,
     }
 
 
 def new_part_stage():
-    return {"method": None, "answers": {}, "chat": [], "chatDone": False, "conds": [], "seq": 0, "drafted": False,
-            "submitted": False, "picks": None, "ack": False, "intervened": False, "priv": []}
+    return {"method": None, "answers": {}, "chat": [], "chatDone": False, "conds": [], "kept": [], "seq": 0,
+            "drafted": False, "submitted": False, "ack": False, "interventions": 0, "priv": [],
+            "research": {"status": "wait", "log": [], "cands": []}}
+
+
+def new_debate():
+    return {
+        "seq": 0, "msgs": [],
+        "round": 0,          # debate_round
+        "turns": [],         # 다음에 말할 대리인 (첫 라운드는 전원이 차례로, 그 뒤로는 한 명씩 그때그때 정한다)
+        "left": 0,           # 이번 라운드에 더 주고받을 수 있는 차례 수
+        "parties": [],       # 이번 라운드에 맞붙는 대리인
+        "last": None,        # 방금 말한 차례 {who, to, move}: 지목받은 사람이 바로 받아친다
+        "holds": 0,          # 새로 할 말 없이 버티기만 한 차례가 몇 번 이어졌는가
+        "queue": [],         # 쓴 말풍선 중 아직 대화방에 나가지 않은 것
+        "picks": {},         # 대리인마다 지금 미는 후보
+        "prev": None,        # 지난 라운드가 끝났을 때의 picks (입장 변화가 없으면 토론을 끝낸다)
+        "issues": [],        # supervisor가 뽑은 쟁점
+        "closing": False,    # 마무리 안내를 냈다: 끼어들 시간을 둔 뒤 심판에게 넘긴다
+        "notes": {},         # 사용자가 자기 대리인에게 남긴 부탁
+    }
 
 
 def parse_trip(trip):
@@ -93,10 +129,6 @@ def cur_key(room):
     return STAGES[room["stageIdx"]]
 
 
-def stage_mode(room, sk):
-    return "fighter" if room["stages"][sk].get("autoFight") else room["mode"]
-
-
 def part_by_token(room, value):
     hashed = digest(value) if isinstance(value, str) and value else ""
     for part in room["parts"]:
@@ -112,12 +144,16 @@ def part_of(room, pid):
     return part
 
 
+def leveled(part_stage):
+    return [cond for cond in part_stage["conds"] if cond["level"]]
+
+
 def conds_of(room, sk):
-    return [cond for part in room["parts"] for cond in part["st"][sk]["conds"] if cond["level"]]
+    return [cond for part in room["parts"] for cond in leveled(part["st"][sk])]
 
 
-def musts_of(part_stage):
-    return [cond for cond in part_stage["conds"] if cond["level"] == "must"]
+def conds_by_pid(room, sk):
+    return {part["id"]: leveled(part["st"][sk]) for part in room["parts"]}
 
 
 def clean_style(value):
@@ -130,127 +166,84 @@ def clamp(value):
 
 
 def say(room, sk, move):
-    fight = room["stages"][sk]["fight"]
-    if not fight:
-        return
-    fight["seq"] += 1
-    fight["msgs"].append({
-        "id": fight["seq"], "who": move["who"],
-        "kind": move.get("kind") or ("coord" if move["who"] == "coord" else "agent"),
-        "text": move["text"] if move.get("text") is not None else notice(move),
-        **({"explanation": move["explanation"]} if move.get("kind") == "judge" and move.get("explanation") else {})})
-    if move["who"] != "coord":
-        fight["spoke"][move["who"]] = fight["spoke"].get(move["who"], 0) + 1
-
-
-def announce_search(room, sk):
-    """탐색 · 검증을 시작한다고(다시 시도할 때는 다시) 알린다."""
-    stage = room["stages"][sk]
-    if stage["pool"]:
-        stage["search"] = {"step": "verify"}
-        say(room, sk, {"who": "coord", "type": "verifying", "n": len(stage["pool"])})
-    else:
-        stage["search"] = {"step": "find"}
-        say(room, sk, {"who": "coord", "type": "searching", "stage": sk})
-
-
-def begin_fight(room, sk):
-    """조건 충돌 시 해당 단계에서만 대리인 토론을 시작한다."""
-    stage = room["stages"][sk]
-    if stage["fight"] is None:
-        stage["fight"] = {**decisions.new_fight(), "seq": 0, "prefix": [], "draft": None}
-    stage["phase"] = "fight"
-    stage["judge"], stage["judgePending"] = None, False
-    stage["fight"]["alive"] = [cand["id"] for cand in stage["pool"]]
-    stage["fight"]["out"] = {}
-    if room["mode"] != "fighter" and not stage.get("autoFight"):
-        stage["autoFight"] = True
-        say(room, sk, {"who": "coord",
-                       "text": "조건이 부딪혀 이 단계는 파이터 모드로 전환해요. 대리인들이 타협안을 논의합니다."})
-    room["next_at"] = 0
+    """대화방에 한마디를 낸다. move = {who: pid | 'coord' | 'judge', text, kind?, card?, source?, explanation?}"""
+    debate = room["stages"][sk]["debate"]
+    debate["seq"] += 1
+    who = move["who"]
+    message = {"id": debate["seq"], "who": who, "round": debate["round"], "text": move["text"],
+               "kind": move.get("kind") or ("agent" if who not in ("coord", "judge") else who)}
+    for key in ("card", "source", "explanation", "re", "move"):
+        if move.get(key):
+            message[key] = move[key]
+    debate["msgs"].append(message)
 
 
 def maybe_start(room):
-    """모드 결정 뒤, 전원이 조건을 보냈으면 후보 탐색으로 넘어간다. 같은 트랜잭션에서 첫 실행 단계가 정해진다"""
+    """HITL ①이 끝났는가: 입장을 마감했고 전원이 조건을 보냈으면 대리인들의 조사를 시작한다"""
     sk = cur_key(room)
     stage = room["stages"][sk]
-    if stage["phase"] != "collect" or not room["closed"]:
+    if stage["phase"] != "collect" or not room["closed"] or not stage["questions"]:
         return
-    if not all(part["st"][sk]["submitted"] for part in room["parts"]):
+    if not all(part["st"][sk]["submitted"] and part["persona"]["set"] for part in room["parts"]):
         return
-    if room["mode"] == "fighter" and not all(part["persona"]["set"] for part in room["parts"]):
-        return
-    stage["phase"] = "search"
-    if room["mode"] == "fighter":
-        stage["fight"] = {**decisions.new_fight(), "seq": 0, "prefix": [], "draft": None}
-    else:
-        stage["coord"] = {"round": 0, "status": "search", "open": False, "asks": {}, "declined": []}
-    announce_search(room, sk)
+    stage["phase"] = "research"
+    stage["research"] = {"status": "run"}
+    for part in room["parts"]:
+        part["st"][sk]["research"] = {"status": "run", "log": [], "cands": []}
     room["next_at"] = 0
 
 
-def loosen(room, sk, cond, value):
-    """숫자 한도를 푼다. 값을 아는 후보는 바로 다시 판정되고, 값 없이 위반으로 판정됐던 칸은 미확인이 된다"""
+def change_limit(room, sk, cond, value):
+    """숫자 한도를 바꾼다. 값을 아는 후보는 바로 다시 판정되고, 값 없이 판정됐던 칸은 미확인이 된다"""
     key = f'{cond["vkey"]}#{cond["id"]}'  # 같은 조건을 낸 다른 사람의 판정은 건드리지 않는다
     for row in room["stages"][sk]["matrix"].values():
         cell = row.get(cond["vkey"])
         if not cell:
             continue
-        row[key] = ({"status": "unknown", "value": None, "basis": "한도가 바뀌어 다시 확인이 필요해요"}
-                    if cell["value"] is None and cell["status"] == "violate" else dict(cell))
+        row[key] = (dict(cell) if cell["value"] is not None
+                    else {"status": "unknown", "value": None, "basis": "한도가 바뀌어 다시 확인이 필요해요"})
     cond["vkey"] = key
     cond["limit"] = {**cond["limit"], "value": value}
     cond["label"] = limit_label(cond["limit"])
 
 
-def start_tie(room, sk, ids, score):
-    """동률 (3.1)"""
-    stage = room["stages"][sk]
-    stage["phase"] = "tie"
-    stage["tie"] = {"cands": ids, "votes": {}, "method": None, "score": score}
+def reopen_debate(room, sk, pid, changes):
+    """토론 · 심판 · 승인 중에 사용자가 끼어들었다: 진행하던 판단을 버리고 바뀐 내용으로 토론을 다시 연다.
 
-
-def refight(room, sk, head):
-    """조건이나 설정이 바뀌었을 때: 계획해 둔 발언을 버리고 후보를 다시 확인한다. head는 다음 장면 맨 앞에 넣을 수"""
-    # 입력 뒤에도 노드 이름이 같을 수 있다. 이미 계산 중이던 장면/판결은 버리도록 버전을 올린다.
+    입력 뒤에도 노드 이름이 같을 수 있으므로 revision을 올려, 이미 계산 중이던 발언과 판단은 저장되지 않게 한다.
+    """
     room["revision"] += 1
     stage = room["stages"][sk]
-    stage["judge"], stage["judgePending"] = None, False
-    if (stage.get("compromiseSearch") or {}).get("status") == "pending":
-        stage["compromiseSearch"] = None
-    fight = stage["fight"]
-    fight["epoch"] += 1
-    fight["queue"], fight["draft"] = [], None
-    alive = set(fight["alive"])
-    fight["alive"] = [cand["id"] for cand in stage["pool"]]
-    fight["out"] = {}
-    revived = [ident for ident in fight["alive"] if ident not in alive]
-    if fight["phase"] != "open":
-        fight["phase"] = "must"
-    fight["rechecked"] = True
-    fight["beats"] = 0
-    fight["nextTurns"], fight["discussionRounds"] = [], 0
-
-    def names(ids):
-        return [room["cands"][ident]["name"] for ident in ids]
-
-    # 앞선 개입의 안내가 아직 대화방에 나가지 않았으면 함께 내보낸다 (두 사람이 연달아 개입한 경우)
-    waiting = [move for move in fight["prefix"] if move["type"] != "recheck"]
-    fight["prefix"] = [*waiting, *head,
-                       {"who": "coord", "type": "recheck", "revived": names(revived), "names": names(fight["alive"])}]
+    debate = stage["debate"]
+    stage["phase"] = "debate"
+    stage["judge"], stage["compromise"], stage["review"], stage["winner"] = None, None, None, None
+    debate["queue"], debate["closing"], debate["prev"] = [], False, None
+    name = part_of(room, pid)["name"]
+    if changes:
+        say(room, sk, {"who": "coord", "kind": "change",
+                       "text": f'{name} 님이 조건을 바꿨어요: {", ".join(changes)}'})
+    else:
+        say(room, sk, {"who": "coord", "kind": "change", "text": f"{name} 님이 대리인에게 새로 부탁했어요."})
+    # 끼어든 사람의 대리인이 먼저 말하고, 나머지가 한 번씩 답한다. 그 한 라운드는 상한과 상관없이 보장한다
+    debate["round"] = min(debate["round"], MAX_ROUNDS - 1)
+    debate["turns"] = [pid, *(part["id"] for part in room["parts"] if part["id"] != pid)]
+    debate["left"], debate["last"], debate["holds"] = 0, None, 0
+    debate["reopened"] = pid
+    room["hold"] = None
     room["next_at"] = 0
 
 
-def finish(room, sk, cand_id, how, score):
-    """단계 마무리: 결과를 저장하고 다음 단계를 연다. 다음 질문지는 정해진 곳에 맞춰 만든다."""
+def finish(room, sk, cand_id):
+    """advance: 확정 저장 · item_index + 1. 다음 항목의 질문은 정해진 곳에 맞춰 만든다."""
     stage = room["stages"][sk]
     stage["phase"] = "done"
     cand = room["cands"][cand_id]
     conds = conds_of(room, sk)
+    review = stage["review"] or {"votes": {}, "cands": [cand_id]}
+    counted = decisions.tally(review["votes"], review["cands"], len(room["parts"]))
     stage["result"] = {
-        "candId": cand_id, "how": how, "score": score or None, "ranking": stage["ranking"],
-        "judge": stage.get("judge"),
-        "tied": stage["tie"]["cands"] if stage["tie"] else None,
+        "candId": cand_id, "attempt": stage["attempt"], "judge": stage["judge"],
+        "counts": counted["counts"], "total": len(room["parts"]),
         # 꼭 지켜요 조건 중 데이터로 확인하지 못한 것: 직접 확인하도록 알린다
         "unknown": [{"pid": cond["pid"], "label": cond["label"]}
                     for cond in decisions.must_unknowns(stage["matrix"], cand, conds)],
@@ -263,40 +256,73 @@ def finish(room, sk, cand_id, how, score):
         room["stageIdx"] += 1
         following = STAGES[room["stageIdx"]]
         room["stages"][following] = new_stage(following)
+    room["hold"] = None
     room["next_at"] = 0
 
 
+def replan(room, sk):
+    """reflect 뒤: 같은 항목을 처음(planner)부터 다시 한다. 낸 조건은 남겨 두고 고칠 수 있게 한다"""
+    old = room["stages"][sk]
+    fresh = new_stage(sk)
+    fresh["attempt"] = old["attempt"]
+    room["stages"][sk] = fresh
+    for part in room["parts"]:
+        mine = part["st"][sk]
+        kept = [{"id": cond["id"], "label": cond["label"], "type": cond["type"], "limit": cond["limit"],
+                 "level": cond["level"]} for cond in mine["conds"] if cond["level"]]
+        part["st"][sk] = {**new_part_stage(), "kept": kept, "seq": mine["seq"]}
+    room["hold"] = None
+    room["next_at"] = 0
+
+
+def give_up(room, sk, reason, voted=True):
+    """retry_count == max_retries: 확정하지 않고 끝낸다. 미합의 사유를 방장에게 보고한다"""
+    room["failed"] = {"stage": sk, "label": STAGE_LABEL[sk], "reason": reason, "at": time.time(),
+                      "text": f'{josa(STAGE_LABEL[sk], "을/를")} {MAX_RETRIES}번 시도했지만 '
+                              + ("참여자의 절반을 넘는 승인을 받은 후보가 없었어요." if voted
+                                 else "조건에 맞고 근거가 확인된 후보를 찾지 못했어요.")}
+    room["hold"] = None
+
+
 def step_of(room):
-    """방 상태만 보고 실행기가 지금 할 일을 정한다. 사람의 입력을 기다리는 중이면 None"""
+    """방 상태만 보고 실행기가 지금 돌릴 노드를 정한다. 사람의 입력을 기다리는 중(HITL)이면 None"""
+    if room.get("failed"):
+        return None
     stage = room["stages"][cur_key(room)]
     if stage["error"]:
         return None
     if not stage["questions"]:
-        return "design_questions"
-    if stage.get("judgePending"):
-        if stage["phase"] == "fight" and (stage.get("compromiseSearch") or {}).get("status") == "pending":
-            return "find_compromise"
-        return "supervisor"
-    if stage["phase"] == "search":
-        if stage["pool"]:
-            return "verify_conditions"
-        return "fetch_places" if (stage["search"] or {}).get("plan") else "plan_search"
-    if stage["phase"] == "coord":
-        if stage["coord"]["status"] == "ask":
-            return None
-        if stage["coord"]["open"]:
-            return "recommend" if (stage.get("judge") or {}).get("action") == "recommend" else "supervisor"
-        return "compare"
-    if stage["phase"] == "fight":
-        fight = stage["fight"]
-        return "speak" if fight["queue"] else "write_lines" if fight["draft"] else "plan_beat"
-    return None
+        return "planner"
+    phase = stage["phase"]
+    if phase == "research":
+        status = stage["research"]["status"]
+        return "research" if status == "run" else "verify" if status == "verify" else "supervisor"
+    if phase == "debate":
+        if stage["reverify"]:
+            return "verify"
+        debate = stage["debate"]
+        return "speak" if debate["queue"] else "personal_agent" if debate["turns"] else "supervisor"
+    if phase == "judge":
+        if stage["reverify"]:
+            return "verify"
+        return "find_compromise" if (stage["compromise"] or {}).get("status") == "pending" else "judge"
+    if phase in ("reflect", "advance"):
+        return phase
+    return None  # collect(HITL ①) · review(HITL ②) · done
+
+
+def holding(room):
+    """사용자가 끼어들 말을 쓰는 동안은 대화를 멈춰 둔다"""
+    hold = room.get("hold")
+    if not hold or room["stages"][cur_key(room)]["phase"] not in ("debate", "judge"):
+        return 0
+    return hold["until"]
 
 
 def wakeup(room):
     if step_of(room) is None:
         return None
-    return max(room["next_at"], room["lease"]["until"] if room["lease"] else 0)
+    return max(room["next_at"], room["lease"]["until"] if room["lease"] else 0, holding(room))
 
 
 class Store:
@@ -376,9 +402,10 @@ class Store:
         room = {
             "title": title, "deadline": str(data["deadline"])[:40] if data.get("deadline") else None,
             "origin": str(data.get("origin") or "").strip()[:20] or "서울",
-            "trip": when, "hostHash": digest(host_key), "hostId": None, "closed": False, "mode": None,
+            "trip": when, "hostHash": digest(host_key), "hostId": None, "closed": False,
             "parts": [], "stageIdx": 0, "stages": {"dest": new_stage("dest")}, "results": {}, "picked": {},
             "cands": {}, "areas": {}, "stayPriced": False, "createdAt": now,
+            "reflections": [], "failed": None, "hold": None,
             "stamp": 0, "revision": 0, "next_at": 0, "lease": None,
         }
         with self.transaction() as db:
@@ -419,16 +446,13 @@ class Store:
                 return old["id"]
             if room["closed"]:
                 raise Problem("입장이 마감된 방이에요.", 403, "closed")
-            if type(data.get("wantFighter")) is not bool:
-                raise Problem("파이터 모드를 원하는지 골라 주세요.", code="need_mode")
             host_key = data.get("hostKey")
             part = {
                 "id": f'p{len(room["parts"]) + 1}', "name": name, "salt": salt, "hash": hashed,
                 "sessions": [digest(session)],
                 "isHost": bool(not room["hostId"] and isinstance(host_key, str)
                                and secrets.compare_digest(digest(host_key), room["hostHash"])),
-                "wantFighter": data["wantFighter"],
-                "persona": {"intensity": 5, "tone": 5, "style": "", "set": False}, "modeAck": False,
+                "persona": {"intensity": 5, "tone": 5, "style": "", "set": False},
                 "st": {key: new_part_stage() for key in STAGES},
             }
             if part["isHost"]:

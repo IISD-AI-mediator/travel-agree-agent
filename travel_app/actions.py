@@ -1,4 +1,4 @@
-"""사람의 입력: 의견 입력, 조건 표시, 마감, 설정, 후보 선택, 투표, 조건 풀기, 개입.
+"""사람의 입력: 조건 입력(HITL ①), 마감, 대리인 설정, 토론 중 끼어들기, 승인 / 거부(HITL ②).
 
 방 상태는 방 단위 트랜잭션(store.update) 안에서만 바꾼다. AI를 기다리는 동안에는 트랜잭션을 잡고 있지 않는다:
 읽고 → AI를 부르고 → 다시 확인한 뒤 적는다. 바꾼 뒤에는 실행기를 깨워 이어질 흐름(graph.py)을 돌린다.
@@ -7,16 +7,20 @@
 import functools
 import re
 import secrets
+import time
 
 from . import decisions
-from .domain import STAGES, Problem, is_number, limit_label, number
+from .domain import STAGES, Problem, is_number, josa, limit_label, number
 from .geo import GeoError
 from .hotels import HotelsError
 from .models import ModelError
 from .places import PlacesError
 from .prompts import stage_context
-from .store import (announce_search, begin_fight, clamp, clean_style, conds_of, cur_key, finish, loosen, maybe_start,
-                    musts_of, part_of, refight, stage_mode, start_tie)
+from .store import (HOLD_COOLDOWN, HOLD_LIMIT, HOLD_SECONDS, MAX_INTERVENTIONS, change_limit, clamp, clean_style, cur_key, maybe_start,
+                    part_of, reopen_debate, say)
+
+LIVE = ("debate", "judge", "review")  # 끼어들 수 있는 동안
+FIRM = ("꼭", "반드시", "무조건", "필수", "절대")
 
 
 def outside(error):
@@ -80,10 +84,9 @@ class Actions:
         self.handlers = {
             "method": self.set_method, "answer": self.set_answer, "chat": self.chat, "more": self.more,
             "summarize": self.summarize, "resolveInput": self.resolve_input, "level": self.set_level, "submit": self.submit,
-            "persona": self.set_persona, "preview": self.preview, "ackMode": self.ack_mode,
-            "close": self.close, "askAnswer": self.ask_answer, "picks": self.picks, "intervene": self.intervene,
-            "relax": self.relax, "tieVote": self.tie_vote, "hostPick": self.host_pick, "ack": self.ack,
-            "retry": self.retry,
+            "form": self.form, "persona": self.set_persona, "preview": self.preview,
+            "close": self.close, "intervene": self.intervene, "hold": self.hold, "vote": self.vote,
+            "ack": self.ack, "retry": self.retry,
         }
 
     def setup_status(self):
@@ -114,7 +117,7 @@ class Actions:
         self.wake()
         return data
 
-    # ---------- 03 의견 입력 ----------
+    # ---------- HITL ①: 조건 입력 ----------
 
     @transaction
     def set_answer(self, room, part, body):
@@ -208,13 +211,16 @@ class Actions:
             require_unconflicted(mine)
         original = input_snapshot(mine)
         # 질문지에서 고른 답을 하나씩 넘긴다. "상관없어요"로 답한 질문은 조건이 아니므로 넘기지 않는다
-        recap = []
+        # 답을 고르면서 함께 표시한 꼭 지켜요 / 양보 가능해요는 그 답에서 나온 조건에 그대로 붙인다
+        recap, marks = [], []
         for question in current["questions"]:
             answer = mine["answers"].get(question["key"])
             if not answer or answer.get("none"):
                 continue
-            recap.extend({"key": question["key"], "q": question["q"], "a": value}
-                         for value in [*(answer.get("values") or []), *(answer.get("customs") or [])] if value)
+            for value in [*(answer.get("values") or []), *(answer.get("customs") or [])]:
+                if value:
+                    recap.append({"key": question["key"], "q": question["q"], "a": value})
+                    marks.append((answer.get("levels") or {}).get(value))
         try:
             review = self.agents.extract_conditions(name=part["name"], stage=sk, context=context(room, sk), recap=recap,
                                                     chat=mine["chat"])
@@ -250,16 +256,19 @@ class Actions:
         for index, answer in enumerate(recap):
             own = [cond for cond in found if cond["from"] == index]
             if own:
-                ordered.extend(own)
+                ordered.extend({**cond, "mark": marks[index]} for cond in own)
             elif index not in superseded and not any(covers(cond, index) for cond in found):
-                ordered.append({"label": answer["a"][:40], "type": "want", "limit": None})
-        ordered.extend(cond for cond in found if not 0 <= cond["from"] < len(recap))
+                ordered.append({"label": answer["a"][:40], "type": "want", "limit": None, "mark": marks[index]})
+        ordered.extend({**cond, "mark": None} for cond in found if not 0 <= cond["from"] < len(recap))
 
         def write(room):
             mine = current_input(room)
             old = {cond["label"]: cond for cond in mine["conds"]}
             seen, mine["conds"] = set(), []
-            for cond in ordered:
+            # 지난 시도에서 남겨 두기로 한 조건을 뒤에 붙인다 (같은 조건을 다시 골랐으면 한 번만 넣는다)
+            carried = [{"label": cond["label"], "type": cond["type"], "limit": cond["limit"], "mark": cond["level"]}
+                       for cond in mine["kept"]]
+            for cond in [*ordered, *carried]:
                 label = limit_label(cond["limit"]) if cond["limit"] else cond["label"]
                 if label in seen:
                     continue
@@ -270,7 +279,8 @@ class Actions:
                     "id": previous["id"] if previous else f'{pid}.{sk}.{mine["seq"]}', "pid": pid,
                     "stage": sk, "label": label, "vkey": label,
                     # 꼭 지켜요 / 양보 가능해요는 사용자가 직접 고른다. Agent가 미리 골라 두지 않는다
-                    "type": cond["type"], "limit": cond["limit"], "level": previous["level"] if previous else None})
+                    "type": cond["type"], "limit": cond["limit"],
+                    "level": cond["mark"] or (previous["level"] if previous else None)})
             mine["drafted"], mine["inputChecked"] = True, True
             mine["inputConflict"] = None
         self.store.update(room_id, write)
@@ -343,7 +353,63 @@ class Actions:
             maybe_start(room)
         self.store.update(room_id, write)
 
-    # ---------- 모드 결정 · 조율 시작 ----------
+    def form(self, room_id, pid, body):
+        """한 화면에서 고른 답과 꼭 지켜요 / 양보 가능해요를 한 번에 받는다.
+
+        answers: {질문 key: {values, customs, none, levels: {답: 'must' | 'flex'}}}
+        kept:    지난 시도의 조건 중 남길 것 [{id, level}] (빼려면 넣지 않는다)
+        모든 조건에 표시가 끝났으면 바로 보낸다. 대리인이 정리하다 표시가 없는 조건이 생기면 확인 화면에서 마저 고른다.
+        """
+        stage = body.get("stage")
+        answers = body.get("answers") if isinstance(body.get("answers"), dict) else {}
+        kept = body.get("kept") if isinstance(body.get("kept"), list) else None
+
+        def save(room):
+            _, mine, current = input_stage(room, part_of(room, pid), stage)
+            require_unconflicted(mine)
+            cleaned = {}
+            for question in current["questions"]:
+                answer = answers.get(question["key"])
+                if not isinstance(answer, dict):
+                    continue
+                if answer.get("none") is True:
+                    cleaned[question["key"]] = {"none": True}
+                    continue
+                values = [value for value in dict.fromkeys(answer.get("values") or [])
+                          if isinstance(value, str) and value in question["options"]]
+                customs = [text.strip()[:60] for text in dict.fromkeys(answer.get("customs") or [])
+                           if isinstance(text, str) and text.strip()][:8]
+                if not question["multi"]:
+                    values, customs = (values[:1], []) if values else ([], customs[:1])
+                if not values and not customs:
+                    continue
+                levels = answer.get("levels") if isinstance(answer.get("levels"), dict) else {}
+                chosen = {value: levels.get(value) for value in [*values, *customs]}
+                if any(level not in ("must", "flex") for level in chosen.values()):
+                    raise Problem("고른 답마다 꼭 지켜요 / 양보 가능해요를 골라 주세요.", code="need_level")
+                cleaned[question["key"]] = {"values": values, "customs": customs, "levels": chosen}
+            missing = [question["q"] for question in current["questions"] if question["key"] not in cleaned]
+            if missing:
+                raise Problem("아직 답하지 않은 질문이 있어요.", code="need_answer")
+            mine["answers"], mine["method"] = cleaned, mine["method"] or "quick"
+            if kept is not None:
+                wanted = {item.get("id"): item.get("level") for item in kept if isinstance(item, dict)}
+                mine["kept"] = [{**cond, "level": wanted[cond["id"]]} for cond in mine["kept"]
+                                if wanted.get(cond["id"]) in ("must", "flex")]
+            mine["drafted"], mine["inputChecked"] = False, False
+        self.store.update(room_id, save)
+        self.summarize(room_id, pid, body)
+
+        def send(room):
+            _, latest, _ = input_stage(room, part_of(room, pid), stage)
+            if latest.get("inputConflict") or not latest["drafted"]:
+                return  # 서로 충돌하는 답: 화면에서 다시 고르게 한다
+            if all(cond["level"] for cond in latest["conds"]):
+                latest["submitted"] = True
+                maybe_start(room)
+        self.store.update(room_id, send)
+
+    # ---------- 입장 마감 · 대리인 설정 ----------
 
     @transaction
     def close(self, room, part, body):
@@ -354,14 +420,12 @@ class Actions:
         if len(room["parts"]) < 2:
             raise Problem("두 명 이상 들어와야 마감할 수 있어요.", code="too_few")
         room["closed"] = True
-        # 참여자 모두가 원할 때만 파이터 모드. 한 명이라도 원하지 않으면 일반 모드
-        room["mode"] = "fighter" if all(p["wantFighter"] for p in room["parts"]) else "normal"
         maybe_start(room)
 
     @transaction
     def set_persona(self, room, part, body):
         if room["stages"][cur_key(room)]["phase"] != "collect":
-            raise Problem("조율이 시작된 뒤에는 대리인에게 말을 걸어 바꿀 수 있어요.", code="fighting")
+            raise Problem("토론이 시작된 뒤에는 대리인에게 말을 걸어 바꿀 수 있어요.", code="fighting")
         levels = [number(body[key]) if body.get(key) is not None else None for key in ("intensity", "tone")]
         if None in levels:
             raise Problem("0~10 사이로 골라 주세요.", code="bad_persona")
@@ -379,143 +443,34 @@ class Actions:
         except Exception as error:
             raise outside(error) from None
 
-    @transaction
-    def ack_mode(self, room, part, body):
-        part["modeAck"] = True
-
-    # ---------- 05 일반 모드 조율 ----------
+    # ---------- 토론 중 끼어들기 (State를 직접 고친다: update_state) ----------
 
     @transaction
-    def ask_answer(self, room, part, body):
+    def hold(self, room, part, body):
+        """끼어들 말을 쓰는 동안 대화를 멈춰 둔다. 화면이 쓰는 동안 주기적으로 다시 보낸다"""
         sk = cur_key(room)
-        current = room["stages"][sk]
-        ask = current["coord"]["asks"].get(part["id"]) if current["phase"] == "coord" else None
-        if not ask:
-            raise Problem("답할 질문이 없어요.", code="no_ask")
-        cond = next((c for c in part["st"][sk]["conds"] if c["id"] == ask["condId"]), None)
-        if body.get("accept") and cond:
-            if ask["action"] == "loosen":
-                loosen(room, sk, cond, ask["value"])
-            else:
-                cond["level"] = "flex"
-        elif ask["condId"] not in current["coord"]["declined"]:
-            current["coord"]["declined"].append(ask["condId"])
-        del current["coord"]["asks"][part["id"]]
-        if not current["coord"]["asks"]:
-            current["coord"]["status"] = "compare"  # 모두 답했으면 다음 회차로 넘어간다
-            room["next_at"] = 0
-
-    # ---------- 06 후보 선택 · 추천 순위 ----------
-
-    @transaction
-    def picks(self, room, part, body):
-        sk = cur_key(room)
-        current = room["stages"][sk]
-        if current["phase"] != "pick":
-            raise Problem("지금은 후보를 고르는 단계가 아니에요.", code="phase")
-        ids = body.get("ids") if isinstance(body.get("ids"), list) else []
-        chosen = [ident for ident in dict.fromkeys(i for i in ids if isinstance(i, str))
-                  if ident in current["pick"]["cands"]]
-        if not chosen:
-            raise Problem("괜찮은 곳을 한 곳 이상 골라 주세요.", code="need_pick")
-        part["st"][sk]["picks"] = chosen
-        if not all(p["st"][sk]["picks"] for p in room["parts"]):
+        stage = room["stages"][sk]
+        now = time.time()
+        current = room.get("hold")
+        if not body.get("on"):
+            if current and current["by"] == part["id"]:
+                room["hold"] = None
             return
-
-        conds = conds_of(room, sk)
-        rows = [{"id": ident, "picks": sum(1 for p in room["parts"] if ident in p["st"][sk]["picks"]),
-                 **decisions.score(current["matrix"], room["cands"][ident], conds)}
-                for ident in current["pick"]["cands"]]
-        if current["pick"].get("aiOrder"):
-            # 선택 수가 같으면 판사가 정한 순서를 쓴다.
-            ranking = sorted(rows, key=lambda row: -row["picks"])
-            current["ranking"] = ranking
-            winner = ranking[0]
-            finish(room, sk, winner["id"], "rank", {"s": winner["s"], "t": winner["t"]})
+        if (stage["phase"] not in ("debate", "judge") or stage["error"] or room.get("failed")
+                or part["st"][sk]["interventions"] >= MAX_INTERVENTIONS):
             return
-        ranking = sorted(rows, key=lambda row: (-row["picks"], -row["s"]))  # 선택 수가 먼저, 같으면 조건 일치도
-        current["ranking"] = ranking
-        top = [row for row in ranking if row["picks"] == ranking[0]["picks"] and row["s"] == ranking[0]["s"]]
-        if sk == "food" or len(top) == 1:
-            # 음식점은 마지막 단계라 넘길 것이 없으므로 동률이어도 순위만 보여 준다
-            finish(room, sk, ranking[0]["id"], "rank", {"s": ranking[0]["s"], "t": ranking[0]["t"]})
-        else:
-            start_tie(room, sk, [row["id"] for row in top], {"s": top[0]["s"], "t": top[0]["t"]})
-
-    # ---------- 동률 (3.1) ----------
-
-    @transaction
-    def tie_vote(self, room, part, body):
-        sk = cur_key(room)
-        current = room["stages"][sk]
-        if current["phase"] != "tie" or current["tie"]["method"]:
-            raise Problem("지금은 투표할 수 없어요.", code="phase")
-        if body.get("method") not in ("talk", "random"):
-            raise Problem("방법을 골라 주세요.", code="bad_vote")
-        tie = current["tie"]
-        tie["votes"][part["id"]] = body["method"]
-        if len(tie["votes"]) < len(room["parts"]):
-            return
-        random_votes = sum(1 for vote in tie["votes"].values() if vote == "random")
-        if random_votes > len(room["parts"]) - random_votes:
-            finish(room, sk, secrets.choice(tie["cands"]), "random", tie["score"])
-        else:
-            tie["method"] = "talk"  # 투표도 동률이면 직접 대화하기
-
-    @transaction
-    def host_pick(self, room, part, body):
-        if not part["isHost"]:
-            raise Problem("방을 만든 사람이 정해진 곳을 입력해요.", 403, "host_only")
-        sk = cur_key(room)
-        current = room["stages"][sk]
-        if current["phase"] == "tie" and current["tie"]["method"] == "talk":
-            allowed, how = current["tie"]["cands"], "talk"
-        elif current["phase"] == "nomatch":
-            allowed, how = [near["id"] for near in current["nomatch"]["near"]], "nomatch"
-        else:
-            raise Problem("지금은 입력할 수 없어요.", code="phase")
-        cand_id = body.get("candId")
-        if cand_id not in allowed:
-            raise Problem("보이는 후보 중에서 골라 주세요.", code="bad_cand")
-        finish(room, sk, cand_id, how, decisions.score(current["matrix"], room["cands"][cand_id], conds_of(room, sk)))
-
-    # ---------- 통과하는 후보가 없을 때 (4.4) ----------
-
-    @transaction
-    def relax(self, room, part, body):
-        sk = cur_key(room)
-        current = room["stages"][sk]
-        if current["phase"] != "relax" or part["id"] in current["relax"]["answers"]:
-            raise Problem("지금은 조건을 풀 수 없어요.", code="phase")
-        changed = False
-        for change in body.get("changes") if isinstance(body.get("changes"), list) else []:
-            if not isinstance(change, dict):
-                continue
-            cond = next((c for c in musts_of(part["st"][sk]) if c["id"] == change.get("condId")), None)
-            if not cond:
-                continue
-            if change.get("action") == "flex":
-                cond["level"] = "flex"
-                changed = True
-            elif change.get("action") == "loosen" and cond.get("limit"):
-                value = decisions.relax_value(current["matrix"], current["pool"], conds_of(room, sk), cond)
-                loosen(room, sk, cond, value)
-                changed = True
-        current["relax"]["answers"][part["id"]] = {"changed": changed}
-        if len(current["relax"]["answers"]) < len(room["parts"]):
-            return
-
-        passing = decisions.pass_set(current["matrix"], current["pool"], conds_of(room, sk))
-        if stage_mode(room, sk) == "fighter" or not passing:
-            begin_fight(room, sk)
-        else:
-            current["phase"] = "coord"
-            current["coord"]["status"], current["coord"]["open"] = "compare", False
-            room["next_at"] = 0
-
-    # ---------- 05 파이터 모드: 개입 ----------
+        if current and current["until"] > now and current["by"] != part["id"]:
+            return  # 다른 사람이 이미 멈춰 두었다
+        # 한도를 다 쓴 사람은 잠시 뒤에야 다시 멈출 수 있다: 지우지 않은 글 때문에 대화가 계속 멈추지 않게 한다
+        start = (current["start"] if current and current["by"] == part["id"]
+                 and now < current["start"] + HOLD_LIMIT + HOLD_COOLDOWN else now)
+        room["hold"] = {"by": part["id"], "start": start, "until": min(now + HOLD_SECONDS, start + HOLD_LIMIT)}
 
     def intervene(self, room_id, pid, body):
+        """내 대리인에게 하는 말: 조건을 고치거나, 더하거나, 빼거나, 이렇게 말해 달라고 부탁한다.
+
+        토론 중은 물론이고 심판이 고르는 중이나 승인 / 거부를 기다리는 중에도 받는다. 그때는 진행하던 판단을 버리고 토론을 다시 연다.
+        """
         text = str(body.get("text") or "").strip()[:200]
         if not text:
             raise Problem("내용을 입력해 주세요.", code="empty")
@@ -524,53 +479,92 @@ class Actions:
             sk = cur_key(room)
             part = part_of(room, pid)
             mine = part["st"][sk]
-            if stage_mode(room, sk) != "fighter" or room["stages"][sk]["phase"] != "fight":
-                raise Problem("지금은 개입할 수 없어요.", code="phase")
-            if mine["intervened"]:
-                raise Problem("이번 단계의 개입을 이미 썼어요.", code="used")
+            stage = room["stages"][sk]
+            if stage["phase"] not in LIVE or room.get("failed"):
+                raise Problem("지금은 대리인에게 말할 수 없어요.", code="phase")
+            if mine["interventions"] >= MAX_INTERVENTIONS:
+                raise Problem(f"이번 항목에서는 {MAX_INTERVENTIONS}번까지 끼어들 수 있어요.", code="used")
             return sk, part, mine, [cond for cond in mine["conds"] if cond["level"]]
 
-        _, part, _, conds = mine_in(self.store.read(room_id))
+        room = self.store.read(room_id)
+        sk, part, _, conds = mine_in(room)
+        listed = [cond["id"] for cond in conds]
         try:
             parsed = self.agents.parse_intervention(text=text, conds=conds, persona=part["persona"])
+            ops = parsed.get("ops") or []
+            # 새 조건은 조건 입력 때와 같은 방식으로 정리한다 (숫자 한도를 알아듣게 한다)
+            added = {}
+            for index, op in enumerate(ops):
+                wish = " ".join(str(op.get("text") or "").split())[:60] if op.get("op") == "add" else ""
+                if wish:
+                    review = self.agents.extract_conditions(
+                        name=part["name"], stage=sk, context=context(room, sk),
+                        recap=[{"key": "extra", "q": "토론 중에 더한 조건", "a": wish}], chat=[])
+                    added[index] = (wish, review.get("conditions") or [])
         except Exception as error:
             raise outside(error) from None
 
         def apply(room):
-            sk, part, mine, conds = mine_in(room)  # 해석을 기다리는 사이 싸움이 끝났을 수 있다
+            sk, part, mine, conds = mine_in(room)  # 해석을 기다리는 사이 상황이 바뀌었을 수 있다
+            if [cond["id"] for cond in conds] != listed:
+                raise Problem("그 사이 조건이 바뀌었어요. 다시 말해 주세요.", 409, "input_changed")
             current, persona = room["stages"][sk], part["persona"]
-            # 대리인 Agent는 요청을 옮기기만 한다. 받아들일지는 여기서 규칙으로 정한다 (4.3):
-            # 내 조건을 풀어 주는 것과 주장 강도·말투를 바꾸는 것만 된다.
-            applied, denied, changes, persona_changed = [], [], [], False
-            for op in parsed.get("ops") or []:
-                index, kind = op.get("cond"), op.get("op")
-                cond = conds[index] if type(index) is int and 0 <= index < len(conds) else None
-                if kind == "loosen":
+            debate = current["debate"]
+            applied, denied, changes, notes, persona_changed = [], [], [], [], False
+            for index, op in enumerate(ops):
+                number_, kind = op.get("cond"), op.get("op")
+                cond = conds[number_] if type(number_) is int and 0 <= number_ < len(conds) else None
+                if cond and cond not in mine["conds"]:
+                    cond = None  # 같은 말에서 이미 뺀 조건
+                if kind == "set_limit":
                     value = op.get("value")
                     if not cond or not cond.get("limit") or not is_number(value) or value <= 0:
                         denied.append("바꿀 숫자 조건을 찾지 못했어요")
-                        continue
-                    limit = cond["limit"]
-                    if not (value < limit["value"] if limit["dir"] == "min" else value > limit["value"]):
-                        denied.append(f'‘{cond["label"]}’을 더 세게 바꿀 수는 없어요')
-                        continue
-                    old = cond["label"]
-                    loosen(room, sk, cond, value)
-                    changes.append(f'‘{old}’ → ‘{cond["label"]}’')
-                    applied.append(f'‘{old}’ → ‘{cond["label"]}’')
-                elif kind == "to_flex":
+                    elif value == cond["limit"]["value"]:
+                        denied.append(f'‘{cond["label"]}’은 이미 그 값이에요')
+                    else:
+                        old = cond["label"]
+                        change_limit(room, sk, cond, value)
+                        changes.append(f'‘{old}’ → ‘{cond["label"]}’')
+                        applied.append(f'‘{old}’ → ‘{cond["label"]}’')
+                elif kind in ("to_flex", "to_must"):
+                    level = "flex" if kind == "to_flex" else "must"
+                    word = "양보 가능해요" if level == "flex" else "꼭 지켜요"
                     if not cond:
                         denied.append("바꿀 조건을 찾지 못했어요")
-                    elif cond["level"] == "flex":
-                        denied.append(f'‘{cond["label"]}’은 이미 양보 가능해요로 되어 있어요')
+                    elif cond["level"] == level:
+                        denied.append(f'‘{cond["label"]}’은 이미 {word}로 되어 있어요')
                     else:
-                        cond["level"] = "flex"
-                        changes.append(f'‘{cond["label"]}’ 조건을 꼭 지켜요에서 양보 가능해요로')
-                        applied.append(f'‘{cond["label"]}’ → 양보 가능해요')
-                elif kind == "to_must":
-                    denied.append("양보 가능해요를 꼭 지켜요로 바꿀 수는 없어요")
+                        cond["level"] = level
+                        changes.append(f'‘{cond["label"]}’ → {word}')
+                        applied.append(f'‘{cond["label"]}’ → {word}')
+                elif kind == "drop":
+                    if not cond:
+                        denied.append("뺄 조건을 찾지 못했어요")
+                    else:
+                        mine["conds"].remove(cond)
+                        changes.append(f'‘{cond["label"]}’ 조건을 뺐어요')
+                        applied.append(f'‘{cond["label"]}’ 빼기')
                 elif kind == "add":
-                    denied.append("새 조건은 추가할 수 없어요")
+                    wish, found = added.get(index, ("", []))
+                    labels = {c["label"] for c in mine["conds"]}
+                    fresh = []
+                    for item in found[:3]:
+                        label = limit_label(item["limit"]) if item["limit"] else item["label"]
+                        if label in labels:
+                            continue
+                        labels.add(label)
+                        mine["seq"] += 1
+                        level = "must" if any(word in wish for word in FIRM) else "flex"
+                        mine["conds"].append({"id": f'{pid}.{sk}.{mine["seq"]}', "pid": pid, "stage": sk, "label": label,
+                                              "vkey": label, "type": item["type"], "limit": item["limit"], "level": level})
+                        fresh.append(f'‘{label}’({"꼭 지켜요" if level == "must" else "양보 가능해요"})')
+                    if fresh:
+                        current["reverify"] = True  # 새 조건으로 후보를 다시 확인한 뒤 토론을 잇는다
+                        changes.append(f'새 조건 {", ".join(fresh)}')
+                        applied.append(f'새 조건 {", ".join(fresh)}')
+                    else:
+                        denied.append("새 조건으로 알아듣지 못했거나 이미 있는 조건이에요")
                 elif kind in ("intensity", "tone"):
                     if not is_number(op.get("level")):
                         continue
@@ -589,29 +583,76 @@ class Actions:
                     persona["style"] = style
                     persona_changed = True
                     applied.append(f"말투 “{style}”")
+                elif kind == "say":
+                    wish = " ".join(str(op.get("text") or "").split())[:80]
+                    if wish:
+                        notes.append(wish)
+                        applied.append(f"“{wish}”라고 전할게요")
 
             denied = list(dict.fromkeys(denied))
+            after = debate["seq"]
             if not applied:
-                # 반영되지 않은 요청은 개입 횟수로 세지 않는다
+                # 반영되지 않은 말은 끼어든 횟수로 세지 않는다
                 why = f' ({", ".join(denied)})' if denied else ""
-                mine["priv"].append({
-                    "after": current["fight"]["seq"], "mine": text, "ok": False,
-                    "reply": f"그건 지금 바꿀 수 없어요.{why} 조건을 풀어 주는 것과 주장 강도·말투를 바꾸는 것만 할 수 있어요."})
+                mine["priv"].append({"after": after, "mine": text, "ok": False,
+                                     "reply": f"무엇을 바꿀지 알아듣지 못했어요.{why} 조건을 고치거나 더하거나 빼 달라고, "
+                                              "또는 토론에서 이렇게 말해 달라고 적어 주세요."})
                 return
-            mine["intervened"] = True
-            head = []
-            if changes:
-                head.append({"who": pid, "type": "change", "changes": changes})
-            if persona_changed:
-                head.append({"who": "coord", "type": "persona", "owner": part["name"], "intensity": persona["intensity"],
-                             "tone": persona["tone"], "style": persona["style"]})
+            mine["interventions"] += 1
+            left = MAX_INTERVENTIONS - mine["interventions"]
             note = f' 다만 {", ".join(denied)}.' if denied else ""
-            mine["priv"].append({"after": current["fight"]["seq"], "mine": text, "ok": True,
-                                 "reply": f'반영했어요: {", ".join(applied)}.{note}'})
-            refight(room, sk, head)
-            if current["error"] and current["error"]["step"] in ("fight", "judge"):
-                current["error"] = None  # 바뀐 조건으로 싸움을 다시 이어 간다
+            mine["priv"].append({"after": after, "mine": text, "ok": True,
+                                 "reply": f'반영했어요: {", ".join(applied)}.{note} (남은 끼어들기 {left}번)'})
+            if persona_changed:
+                tone = f'“{persona["style"]}”' if persona["style"] else f'말투 {persona["tone"]}'
+                say(room, sk, {"who": "coord", "kind": "persona",
+                               "text": f'{part["name"]} 님이 대리인 설정을 바꿨어요: 주장 강도 {persona["intensity"]} · {tone}'})
+            if changes or notes:
+                if notes:
+                    debate["notes"].setdefault(pid, []).extend(notes)
+                # 조건이나 부탁이 바뀌었다: 심판의 판단과 승인을 버리고, 내 대리인부터 다시 토론한다
+                reopen_debate(room, sk, pid, changes)
+                if current["error"] and current["error"]["step"] in ("debate", "judge"):
+                    current["error"] = None
+            room["hold"] = None
         self.store.update(room_id, apply)
+
+    # ---------- HITL ②: 후보마다 승인 / 거부 ----------
+
+    @transaction
+    def vote(self, room, part, body):
+        sk = cur_key(room)
+        current = room["stages"][sk]
+        review = current["review"]
+        if current["phase"] != "review" or not review:
+            raise Problem("지금은 승인 / 거부를 받지 않아요.", code="phase")
+        votes = body.get("votes") if isinstance(body.get("votes"), dict) else {}
+        if set(votes) != set(review["cands"]) or any(type(value) is not bool for value in votes.values()):
+            raise Problem("후보마다 승인 또는 거부를 골라 주세요.", code="bad_vote")
+        review["votes"][part["id"]] = {ident: votes[ident] for ident in review["cands"]}
+        reason = " ".join(str(body.get("reason") or "").split())[:200]
+        if reason:
+            review["reasons"][part["id"]] = reason
+        else:
+            review["reasons"].pop(part["id"], None)
+        total = len(room["parts"])
+        if len(review["votes"]) < total:
+            return
+        # G1: 참여 인원의 절반을 넘게(초과) 승인한 후보가 있어야 한다. 사람이 누른 값으로만 잰다
+        counted = decisions.tally(review["votes"], review["cands"], total)
+        review["counts"] = counted["counts"]
+        if counted["winner"]:
+            name = room["cands"][counted["winner"]]["name"]
+            current["winner"], current["phase"] = counted["winner"], "advance"
+            say(room, sk, {"who": "coord", "text": (
+                f'{total}명 중 {counted["counts"][counted["winner"]]}명이 승인해서 {josa(name, "으로/로")} 정했어요.')})
+        else:
+            best = max(counted["counts"].values(), default=0)
+            current["reflect"] = {"why": "vote", "detail": f"가장 많이 승인받은 후보도 {total}명 중 {best}명이었어요."}
+            current["phase"] = "reflect"
+            say(room, sk, {"who": "coord", "text": (
+                f"절반을 넘게 승인받은 후보가 없어요 (최다 {best}/{total}). 이유를 돌아보고 다시 계획할게요.")})
+        room["next_at"] = 0
 
     # ---------- 단계 마무리 · 다시 시도 ----------
 
@@ -624,12 +665,9 @@ class Actions:
 
     @transaction
     def retry(self, room, part, body):
-        """오류를 지운다. 실행기가 저장된 단계(질문지 · 탐색 · 검증 · 싸움)부터 이어 간다"""
-        sk = cur_key(room)
-        current = room["stages"][sk]
+        """오류를 지운다. 실행기가 저장된 노드(질문 · 조사 · 검증 · 토론 · 심판)부터 이어 간다"""
+        current = room["stages"][cur_key(room)]
         if not current["error"]:
             return
         current["error"] = None
-        if current["phase"] == "search":
-            announce_search(room, sk)
         room["next_at"] = 0

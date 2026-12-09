@@ -3,12 +3,14 @@
 import json
 import unittest
 
-from fixtures import FlowCase, geo_fetch, soon
+from fixtures import FlowCase, geo_fetch, hotels_fetch, soon
 from travel_app.domain import Problem, fmt_day, trip_text
 from travel_app.geo import Geo, in_area
+from travel_app.decisions import stat
 from travel_app.hotels import Hotels, add_days
+from travel_app.store import RESEARCH_PICKS
 
-TWO = [{"name": "가", "fighter": False}, {"name": "나", "fighter": False}]
+TWO = ["가", "나"]
 
 
 def box(west, south, east, north):
@@ -31,21 +33,16 @@ class StayPriceTests(FlowCase, unittest.TestCase):
         self.assertEqual(ctx.view(room, a)["room"]["trip"],
                          f"{fmt_day(check_in)} – {fmt_day(add_days(check_in, 2))} · 2박 3일", "가는 날 – 마지막 날 · 몇 박 며칠")
         self.assertEqual(trip_text({"checkIn": "2026-12-28", "nights": 7}), "12월 28일 – 1월 4일 · 7박 8일", "달과 해를 넘겨도 맞다")
-        ctx.act(room, a, "close")
-        for part in (a, b):
-            ctx.answer(room, part, "dest", "want:바다")
-        ctx.until(lambda: ctx.phase(room) == "pick")
+        ctx.decide(room, (a, b), "dest", ["want:바다", "want:바다"])
         self.assertEqual(hotel_calls, [], "여행지 단계에서는 요금을 조회하지 않는다")
-        dest = ctx.view(room, a)["cur"]["pick"]["cands"][0]["id"]
-        for part in (a, b):
-            ctx.act(room, part, "picks", ids=[dest])
         for part in (a, b):
             ctx.act(room, part, "ack", stage="dest")
-        ctx.answer(room, a, "stay", "max:1박 요금:100000:원", {"1박": "must"})
-        ctx.answer(room, b, "stay", "")
-        ctx.until(lambda: ctx.phase(room) == "pick")
+        ctx.start(room, (a, b), "stay", ["max:1박 요금:100000:원", ""], {"1박": "must"})
+        review = ctx.review(room)
+        self.assertTrue(review, ctx.cur(room)["error"])
 
         # 조회: 정해진 여행지의 검색어, 여행 날짜, 참여자 수
+        self.assertTrue(hotel_calls)
         call = hotel_calls[0]
         self.assertEqual(call["engine"], "google_hotels")
         self.assertTrue(call["q"].startswith(room["picked"]["dest"]["name"]))
@@ -62,6 +59,8 @@ class StayPriceTests(FlowCase, unittest.TestCase):
         self.assertTrue(len(pool) >= 4 and all(
             cand["id"].startswith("gh:") and cand["source"] == "hotels" and cand["stayPrice"] for cand in pool),
             "모든 후보에 요금이 있다")
+        self.assertLessEqual(len(pool), RESEARCH_PICKS["stay"], "두 대리인이 같은 곳을 찾으면 한 번만 넣는다")
+        self.assertTrue(all(cand["by"] == [a.id, b.id] for cand in pool), "찾은 사람을 모두 적는다")
         self.assertEqual(named("바다호텔")["stayPrice"], {
             "perNight": 130000, "total": 260000, "nights": 2, "adults": 2, "checkIn": check_in,
             "checkOut": add_days(check_in, 2), "currency": "KRW"})
@@ -70,9 +69,13 @@ class StayPriceTests(FlowCase, unittest.TestCase):
         self.assertIsNone(named("이웃도시"), "여행지의 경계를 모르면 중심에서 먼 숙소는 후보에 넣지 않는다")
         self.assertIn("조식", named("바다호텔")["hotelAmenities"])
 
-        # 검증: 붙은 요금으로 한도를 판정한다
-        shown = ctx.view(room, a)["cur"]["pick"]["cands"]
-        self.assertFalse(any("바다호텔" in x["name"] for x in shown), "13만 원 > 10만 원: 탈락")
+        # 검증: 붙은 요금으로 한도를 판정한다. 꼭 지켜요 한도를 넘는 곳은 심판의 후보 3곳에 들지 못한다
+        matrix, limit = ctx.cur(room)["matrix"], a["st"]["stay"]["conds"][0]
+        self.assertEqual((limit["label"], limit["level"]), ("1박 요금 10만 원 이하", "must"))
+        self.assertEqual(stat(matrix, limit, named("바다호텔")), "violate", "13만 원 > 10만 원")
+        shown = [row["cand"] for row in ctx.view(room, a)["cur"]["review"]["ranking"]]
+        self.assertEqual(len(shown), 3)
+        self.assertFalse(any("바다호텔" in x["name"] or "한옥스테이" in x["name"] for x in shown), "한도를 넘는 곳: 탈락")
         pension = next(x for x in shown if "바다펜션" in x["name"])
         self.assertEqual(pension["checks"][0]["status"], "ok")
         self.assertTrue(any(k == "1박 요금" and "95,000원" in v and "성인 2명" in v for k, v in pension["facts"]))
@@ -104,22 +107,29 @@ class StayPriceTests(FlowCase, unittest.TestCase):
                 float(hit["lon"]) - 0.05, float(hit["lat"]) - 0.05, float(hit["lon"]) + 0.05, float(hit["lat"]) + 0.25)]}}
                 for hit in plain(params)]
 
-        ctx = self.use(priced=True, geo=Geo(fetch=with_boundary))
+        # 대리인 한 명이 들고 오는 숙소는 RESEARCH_PICKS곳까지다. 먼 숙소가 그 안에 들도록 가까운 숙소 둘을 목록에서 뺀다
+        listed = hotels_fetch()
+
+        def fewer(params):
+            return {"properties": [stay for stay in listed(params)["properties"]
+                                   if "게스트하우스" not in stay["name"] and "한옥" not in stay["name"]]}
+
+        ctx = self.use(priced=True, geo=Geo(fetch=with_boundary), hotels=Hotels(fetch=fewer))
         room, (a, b) = ctx.setup(TWO, {"checkIn": soon(), "nights": 1})
-        ctx.act(room, a, "close")
-        for part in (a, b):
-            ctx.answer(room, part, "dest", "want:바다")
-        ctx.until(lambda: ctx.phase(room) == "pick")
-        dest = ctx.view(room, a)["cur"]["pick"]["cands"][0]
+        ctx.start(room, (a, b), "dest", ["want:바다", "want:바다"])
+        review = ctx.review(room)
+        self.assertTrue(review, ctx.cur(room)["error"])
+        self.assertTrue(room["areas"], "여행지 후보의 경계를 방에 둔다")
         self.assertNotIn("coordinates", json.dumps(ctx.view(room, a)), "경계 모양은 화면으로 보내지 않는다")
+        self.assertNotIn("coordinates", json.dumps(ctx.cur(room)["pool"]), "후보에도 경계를 싣지 않는다")
         for part in (a, b):
-            ctx.act(room, part, "picks", ids=[dest["id"]])
-        for part in (a, b):
-            ctx.act(room, part, "ack", stage="dest")
-        for part in (a, b):
-            ctx.answer(room, part, "stay", "")
-        ctx.until(lambda: ctx.phase(room) == "pick")
+            ctx.vote(room, part, [review["cands"][0]])
+        ctx.until(lambda: room["results"].get("dest"))
+        self.assertEqual(list(room["areas"]), [review["cands"][0]], "정해진 여행지의 경계만 남긴다")
+        ctx.start(room, (a, b), "stay", ["", ""])
+        self.assertTrue(ctx.review(room), ctx.cur(room)["error"])
         self.assertTrue(any("이웃도시" in cand["name"] for cand in room["stages"]["stay"]["pool"]), "경계 안이면 멀어도 후보")
+        self.assertNotIn("coordinates", json.dumps(ctx.view(room, a)))
 
     def test_prices_attach_only_when_name_and_position_match(self):
         def at(latitude, longitude):

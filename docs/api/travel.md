@@ -1,6 +1,6 @@
 # 여행 방 내부 HTTP API
 
-브라우저 화면은 같은 출처의 Flask 서버에 방 생성을 요청하고, 참여한 방의 상태를 짧은 주기로 조회한다. Flask, 방 저장소, 조율 실행기, LangGraph는 하나의 웹 서비스 안에서 동작한다. 서버 내부에서는 Python 메서드 호출과 실행기 깨우기 신호를 쓴다. `/healthz`는 배포 상태 점검용이다.
+브라우저 화면은 같은 출처의 Flask 서버에 방 생성을 요청하고, 참여한 방의 상태를 짧은 주기로 조회한다. Flask, 방 저장소, 실행기, LangGraph는 하나의 웹 서비스 안에서 동작한다. 서버 내부에서는 Python 메서드 호출과 실행기 깨우기 신호를 쓴다. `/healthz`는 배포 상태 점검용이다.
 
 ## 호출 목록
 
@@ -14,12 +14,14 @@
 | `POST /api/rooms/<id>/join` | 이름과 비밀번호로 입장 | `{"token": "…"}` |
 | `GET /api/rooms/<id>/state` | 참여자가 자기 화면 상태를 조회 | 화면 상태 객체 |
 | `POST /api/rooms/<id>/act` | 참여자의 모든 행동 | `{"ok": true, "data": …, "view": 화면 상태}` |
-| `GET /api/rooms/<id>/summary` | 공유 링크로 여행 계획 요약을 조회 | `{"id", "title", "mode", "done", "people", "trip", "results"}` |
+| `GET /api/rooms/<id>/summary` | 공유 링크로 여행 계획 요약을 조회 | `{"id", "title", "done", "people", "trip", "failed", "results"}` |
 | `GET /healthz` | 배포 상태 점검 (DB 연결 확인) | `{"status": "ok", "version": "…"}` |
 
 POST는 JSON 객체를 본문으로 보낸다. 본문 한도는 20,000바이트다. `Origin` 헤더가 있으면 호스트와 포트가 요청 대상과 같아야 한다. API 응답은 `Cache-Control: no-store`를 쓴다.
 
 참여자 요청(`state`, `act`)에는 입장 때 받은 열쇠를 `X-Token` 헤더로 보낸다. `state`는 `?token=`으로 보내도 된다. 열쇠는 브라우저 탭마다 따로 보관하므로, 같은 브라우저의 다른 탭에서 다른 참여자로 들어갈 수 있다.
+
+`summary`의 `results`는 세 항목이 모두 정해졌을 때(`done`)만 채워진다. 합의하지 못하고 끝난 방은 `failed`에 사유가 실린다.
 
 ## 방 생성과 입장
 
@@ -40,30 +42,51 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 | --- | --- |
 | `name` | 이름 또는 별명, 1~12자 |
 | `password` | 숫자 4자리 |
-| `wantFighter` | 파이터 모드를 원하는지 (`true`/`false`). 새로 입장할 때 필수 |
 | `hostKey` | 방을 만든 사람만 보낸다. 맞으면 방장이 된다 |
 
 같은 이름으로 다시 입장하면 비밀번호를 확인하고 같은 참여자로 돌아온다(새 열쇠를 준다). 비밀번호가 틀리면 403 `wrong_password`, 마감된 방에 새 이름으로 들어오면 403 `closed`다.
 
 ## 화면 상태와 폴링
 
-`GET /api/rooms/<id>/state`는 그 참여자에게 보여 줄 것만 담는다. 일반 모드에서는 다른 사람의 조건 · 대화 · 사유를 넣지 않는다. 화면은 이 주소를 1.4초마다(탭이 가려져 있으면 4.5초마다) 다시 읽는다.
+`GET /api/rooms/<id>/state`는 그 참여자에게 보여 줄 것만 담는다. 토론에 나온 조건과 발언은 모든 참여자에게 보낸다. 조건을 입력하는 1:1 대화, 내 대리인의 조사 기록, 끼어들기에 대한 답은 본인에게만 보낸다. 화면은 이 주소를 1.4초마다 다시 읽는다. 조사 · 토론 · 심판이 진행 중이면 0.8초마다, 탭이 가려져 있으면 4.5초마다 읽는다.
 
 | 필드 | 의미 |
 | --- | --- |
 | `stamp` | 방이 바뀔 때마다 커지는 수. 화면은 가진 것보다 작은 `stamp`의 응답을 버린다 |
 | `ai` | 쓰고 있는 AI 제공사 (`claude`, `openai`, `gemini`) |
-| `room` | `id`, `title`, `deadline`, `origin`, `trip`, `closed`, `mode`(`null`, `normal`, `fighter`), `stageIdx`, `parts[]` |
-| `me` | `id`, `name`, `isHost`, `wantFighter`, `persona`, `modeAck` |
-| `cur` | 지금 단계. `key`(`dest`, `stay`, `food`), `phase`(`collect`, `search`, `coord`, `fight`, `pick`, `relax`, `tie`, `nomatch`, `done`), `preparing`, `error`, `search`, `questions[]`, `my`, `counts`와, 단계에 따라 `coord`, `pick`, `fight`, `relax`, `tie`, `nomatch` |
-| `pending` | 결과를 아직 확인하지 않은 단계의 키 또는 `null` |
-| `finished` | 세 단계의 결과를 모두 확인했는지 |
-| `lastFight` | 방금 끝난 싸움의 기록 (결론을 확인하기 전까지) |
-| `results` | 정해진 단계별 결과 |
+| `room` | `id`, `title`, `deadline`, `origin`, `trip`, `closed`, `stageIdx`, `parts[]`(`id`, `name`, `isHost`, `me`, `submitted`, `ready`) |
+| `me` | `id`, `name`, `isHost`, `persona`(`intensity`, `tone`, `style`, `set`) |
+| `cur` | 지금 항목. 아래 표 참고 |
+| `pending` | 결과를 아직 확인하지 않은 항목의 키 또는 `null` |
+| `failed` | 합의하지 못하고 끝났을 때 `stage`, `label`, `text`, `reason`, `lessons[]`. 아니면 `null` |
+| `finished` | 세 항목의 결과를 모두 확인했는지 |
+| `lastDebate` | 방금 끝난 토론의 기록 (결과를 확인하기 전까지). `cur.debate`와 같은 모양 |
+| `results` | 정해진 항목별 결과: `key`, `label`, `cand`, `approvals`, `total`, `attempt`, `unknown[]`, `ranking[]`, `judge`, `next` |
 
-`cur.error`는 AI나 장소 API가 답하지 못했을 때 `{"step": "questions"|"search"|"fight"|"judge", "message": "…"}`가 된다. 이때 흐름은 멈춰 있고, 아무 참여자나 `retry`를 보내면 저장된 단계부터 이어 간다.
+`cur`의 필드
 
-`cur.my.inputConflict`는 내 답변에 모순이 있을 때 `id`, `reason`, `question`, `questionKeys[]`, `canChat`, `pending`을 담는다. `questionKeys`는 다시 답할 수 있는 원래 질문의 키다. `canChat`이 참이면 안내된 쟁점에 대화로 답할 수 있다. `pending`이 참이면 수정한 답이 저장됐고 `summarize`를 다시 보낼 수 있다.
+| 필드 | 의미 |
+| --- | --- |
+| `key`, `label` | 항목 (`dest` 여행지, `stay` 숙소, `food` 음식점) |
+| `phase` | `collect` → `research` → `debate` → `judge` → `review` → `advance` → `done`. 승인을 받지 못하면 `reflect`를 거쳐 `collect`로 돌아간다 |
+| `attempt`, `maxAttempts`, `lessons[]` | 몇 번째 시도인지, 시도 상한, 지난 시도에서 얻은 교훈 |
+| `dest`, `stay` | 앞에서 정해진 여행지와 숙소의 이름 |
+| `preparing` | 질문을 만드는 중인지 |
+| `error` | AI나 장소 API가 답하지 못했을 때 `{"step": "questions"|"search"|"debate"|"judge", "message": "…"}` |
+| `questions[]` | 공통 질문. 조건을 보낸 뒤에는 빈 목록 |
+| `my` | `method`, `answers`, `chat[]`, `chatDone`, `inputConflict`, `conds[]`, `kept[]`, `drafted`, `submitted` |
+| `counts` | `total`, `submitted`, `cands` |
+| `research` | 내 대리인의 조사: `status`(`wait`, `run`, `done`), `log[]`, `cands[]`, `step`, `agents[]`(`name`, `me`, `status`, `found`) |
+| `debate` | 토론이 열린 뒤에 있다: `msgs[]`, `priv[]`, `typing`, `round`, `maxRounds`, `closing`, `picks[]`, `board[]`, `canIntervene`, `left`, `maxInterventions` |
+| `review` | `phase`가 `review`일 때 있다: `ranking[]`, `judge`, `myVotes`, `myReason`, `voted[]`, `waiting[]`, `total`, `need` |
+
+`cur.error`가 있으면 흐름은 멈춰 있고, 아무 참여자나 `retry`를 보내면 저장된 단계부터 이어 간다.
+
+`cur.my.inputConflict`는 내 답변에 모순이 있을 때 `id`, `reason`, `question`, `questionKeys[]`, `canChat`, `pending`을 담는다. `questionKeys`는 다시 답할 수 있는 원래 질문의 키다. `canChat`이 참이면 안내된 쟁점에 대화로 답할 수 있다. `pending`이 참이면 수정한 답이 저장됐고 `summarize`를 다시 보낼 수 있다. `cur.my.kept`는 지난 시도에 냈던 조건이다.
+
+`debate.msgs[]`의 발언은 `id`, `who`, `kind`, `round`, `text`, `name`, `mine`을 담는다. `kind`는 `agent`(대리인), `coord`(진행자), `judge`(심판), `search`(대화 중 검색), `change`(조건 변경 안내), `persona`(대리인 설정 변경 안내)다. 발언에 따라 `card`(장소 카드), `re`(답하는 상대의 말 인용), `source`(검색 출처), `explanation`(심판의 설명)이 붙는다. `debate.typing`은 다음에 말할 쪽을 `who`, `kind`, `name`, `text`로 알린다. `debate.priv[]`는 내 끼어들기와 그 답(`after`, `mine`, `ok`, `reply`)이다.
+
+`ranking[]`의 후보는 `rank`, `cand`, `why`, `reflected[]`, `conceded[]`, `people[]`를 담고, 승인을 집계한 뒤에는 `approvals`가 붙는다. `people[]`는 사람별 만족도(`name`, `must`, `flex`, `score`, `broken`)다. `judge`는 심판의 설명(`summary`, `reasons[]`, `checks[]`)과 절충 방식 `method`, 맞교환 `deals[]`(`who`, `gives`, `gets`)다.
 
 ## 행동
 
@@ -72,25 +95,24 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 | `type` | 추가 입력 | 하는 일 |
 | --- | --- | --- |
 | `method` | `stage`, `method`(`quick`, `chat`) | 간단 질문형 또는 대화형 선택. 대화형을 처음 고르면 대리인이 먼저 말을 건다 |
-| `answer` | `stage`, `key`, 그리고 `values[]` · `none: true` · `custom` 중 하나 | 질문지 답변 |
+| `form` | `stage`, `answers`: `{질문 키: {"values"[], "customs"[], "levels": {답: "must"|"flex"}}` 또는 `{"none": true}}`, `kept[]`: `{"id", "level"}` | 한 화면에서 고른 답과 중요도를 한 번에 보낸다. 대리인이 조건을 정리하고, 모든 조건에 중요도가 있으면 바로 제출한다. `kept`에 넣지 않은 지난 조건은 뺀다 |
+| `answer` | `stage`, `key`, 그리고 `values[]` · `none: true` · `custom`(60자까지) 중 하나 | 질문 하나의 답을 저장한다 |
 | `chat` | `stage`, `text`(300자까지) | 대리인에게 말한다. 답이 돌아오면 두 발언이 함께 저장된다 |
 | `more` | `stage` | 조건을 확인하다가 대화로 돌아간다 |
 | `summarize` | `stage` | 내 답변과 대화에서 모순을 확인한다. 모순이 없으면 조건을 정리하고, 모순이 있으면 관련 질문과 사유를 돌려준다 |
 | `resolveInput` | `stage`, `conflictId`, `key`와 `values[]`·`customs[]` 또는 `none: true`. 대화로 답할 때는 `key` 대신 `text`(300자까지) | 지목된 질문 하나의 답을 바꾸거나 안내된 쟁점에 다시 답한다. 이후 `summarize`를 보낸다 |
-| `level` | `stage`, `condId`, `level`(`must`, `flex`) | 조건마다 꼭 지켜요 / 양보 가능해요를 고른다 |
-| `submit` | `stage` | 검토가 끝나고 중요도를 고른 조건을 보낸다 |
-| `close` | – | 방장이 입장을 마감한다. 이때 모드가 정해진다 |
-| `persona` | `intensity`, `tone`(0~10), `style`(30자까지) | 파이터 모드의 대리인 설정 |
+| `level` | `stage`, `condId`, `level`(`must`, `flex`) | 정리된 조건의 꼭 지켜요 / 양보 가능해요를 고른다 |
+| `submit` | `stage` | 정리가 끝나고 중요도를 모두 고른 조건을 보낸다 |
+| `close` | – | 방장이 입장을 마감한다. 두 명 이상 들어와 있어야 한다 |
+| `persona` | `intensity`, `tone`(0~10), `style`(30자까지) | 대리인의 주장 강도와 말투. `phase`가 `collect`일 때만 받는다 |
 | `preview` | `intensity`, `tone`, `style` | 설정대로 쓴 발언 한 줄. `data.text`로 돌려준다 |
-| `ackMode` | – | 정해진 모드 안내를 확인했다 |
-| `askAnswer` | `accept` | 일반 모드에서 나에게만 온 조정 요청에 답한다 |
-| `picks` | `ids[]` | 추천 후보 중 괜찮은 곳을 고른다 |
-| `tieVote` | `method`(`talk`, `random`) | 동률일 때 정하는 방법에 투표한다 |
-| `hostPick` | `candId` | 방장이 직접 대화로 정한 곳을 입력한다 |
-| `relax` | `changes[]`: `{"condId", "action": "flex"|"loosen"}` | 통과 후보가 없을 때 풀 조건을 답한다 |
-| `intervene` | `text`(200자까지) | 싸움 중 내 대리인에게 말한다. 단계마다 1번 |
-| `ack` | `stage` | 그 단계의 결과를 확인했다 |
+| `hold` | `on`(`true`/`false`) | 끼어들 말을 쓰는 동안 대화를 멈춰 둔다. 화면이 쓰는 동안 4초마다 다시 보낸다 |
+| `intervene` | `text`(200자까지) | 내 대리인에게 말한다. `phase`가 `debate`, `judge`, `review`일 때 받는다. 항목마다 3번 |
+| `vote` | `votes`: `{후보 id: true|false}`(심판의 후보 전부), `reason`(200자까지, 선택) | 후보마다 승인 또는 거부를 보낸다. 전원이 보내기 전에는 다시 보내 바꿀 수 있다 |
+| `ack` | `stage` | 그 항목의 결과를 확인했다 |
 | `retry` | – | 멈춘 흐름을 다시 시도한다 |
+
+입장을 마감했고 전원이 조건을 보내고 대리인 설정을 마치면 조사가 시작된다. 전원이 `vote`를 보내면 집계한다. 참여 인원의 절반을 넘게 승인한 후보가 있으면 그곳으로 정하고, 없으면 돌아본 뒤 같은 항목을 다시 계획한다.
 
 ## 오류
 
@@ -98,11 +120,12 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 
 | HTTP 상태 | 코드 | 대표 원인 |
 | --- | --- | --- |
-| 400 | `bad_json`, `bad_title`, `bad_trip`, `bad_name`, `bad_password`, `need_mode`, `bad_action`, `stage`, `submitted`, `preparing`, `phase`, 그 밖의 입력 오류 | 잘못된 JSON, 입력 형식 오류, 지금 할 수 없는 행동 |
+| 400 | `bad_json`, `bad_title`, `bad_trip`, `bad_name`, `bad_password`, `bad_action`, `bad_key`, `bad_value`, `bad_cond`, `bad_persona`, `bad_vote`, `empty` | 잘못된 JSON, 입력 형식 오류, 알 수 없는 `type` |
+| 400 | `stage`, `submitted`, `preparing`, `phase`, `need_answer`, `need_level`, `not_ready`, `too_few`, `used`, `fighting`, `no_result` | 지금 할 수 없는 행동. `used`는 끼어들기 횟수를 다 썼을 때, `fighting`은 토론이 시작된 뒤 `persona`를 보냈을 때다 |
 | 401 | `auth` | 열쇠가 없거나 맞지 않음. 화면은 입장 화면으로 돌아간다 |
 | 403 | `wrong_password`, `closed`, `host_only`, `origin` | 비밀번호 불일치, 마감된 방, 방장만 할 수 있는 행동, 다른 출처의 요청 |
 | 404 | `no_room`, `not_found` | 없는 방, 없는 주소 |
-| 409 | `input_conflict`, `input_changed` | 모순이 남아 있거나 요청을 처리하는 동안 개인 답변 또는 수정할 질문이 바뀜 |
+| 409 | `input_conflict`, `input_changed` | 모순이 남아 있거나, 요청을 처리하는 동안 답변 · 조건 또는 수정할 질문이 바뀜 |
 | 413 | `too_large` | 본문 크기 초과 |
 | 429 | `room_limit` | 저장해 둘 수 있는 방의 수를 넘음 |
 | 502 | `ai`, `places` | 요청을 처리하던 중 AI 또는 장소 API가 답하지 못함 |

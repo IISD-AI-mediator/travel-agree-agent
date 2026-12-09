@@ -1,162 +1,202 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1484" viewBox="0 0 1280 1484" role="img" aria-labelledby="title description" lang="ko">
-<title id="title">여행 의견 조율 LangGraph 설계안</title>
-<desc id="description">Planner가 공통 질문과 목표를 정한다. 참여자가 조건을 확인하면 Supervisor가 Send로 개인 검색 서브그래프를 병렬 호출한다. 결과를 합친 뒤 Fighter 토론과 심판의 중재를 거쳐 후보 세 곳을 검토한다. 목표 미달과 거부는 교훈을 기록하고 같은 단계의 계획으로 돌아간다. 승인하면 다음 단계로 넘어가며 음식점이 승인되면 여행 계획이 완성된다.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="950" viewBox="0 0 1560 950" role="img" aria-labelledby="title description" lang="ko">
+<title id="title">여행 의견 조율 LangGraph</title>
+<desc id="description">planner가 항목별 공통 질문을 만든다. supervisor가 참여자 수만큼 personal_agent 서브그래프를 Send로 병렬 실행해 조사를 시키고, 결과에서 쟁점을 뽑아 토론을 연다. 토론은 한 명씩 말하며 지목받은 대리인이 바로 받아친다. personal_agent는 research에서 먼저 자기 사용자의 조건을 interrupt로 입력받고 web_search로 후보를 찾으며, debate에서는 상대의 말을 읽고 반박 · 설득 · 거래하고 필요하면 그 자리에서 검색한다. 사용자가 끼어들면 토론을 다시 연다. judge 서브그래프가 사람별 만족도와 공정성을 따져 후보 세 곳과 근거, 맞교환을 내고 Goal 충족 여부를 판정한다. judge가 실재와 근거를 확인하면 hitl_review에서 참여자 각자가 승인 또는 거부를 누르고, 참여 인원의 50%를 초과해 승인하면 advance가 확정 결과를 저장해 다음 항목으로 넘어간다. Goal 미달은 reflect가 교훈으로 누적한 뒤 planner로 돌아가며, 재시도 한도에 닿으면 확정하지 않고 종료한다.</desc>
 <defs>
-  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1 L9 5 L1 9 Z" fill="#466071"/></marker>
-  <marker id="return" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1 L9 5 L1 9 Z" fill="#8a4d37"/></marker>
+  <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10 z" fill="#6b7280"/>
+  </marker>
   <style>
-    text {font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans CJK KR",sans-serif;fill:#192f40}
-    .title {font-size:36px;font-weight:700}.sub {font-size:18px;fill:#425b69}
-    .name {font-size:23px;font-weight:700}.tag {font-size:14px;font-weight:700;fill:#365d83}
-    .detail {font-size:16px;fill:#354c59}.label {font-size:15px;font-weight:600;fill:#385466;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round}
-    .back {font-size:15px;font-weight:600;fill:#89472f;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round}
-    .terminal {font-family:Consolas,monospace;font-size:18px;font-weight:700;fill:#fff}
-    .card {stroke-width:1.5px}.agent .card {fill:#edf4fc;stroke:#85a6c4}.human .card {fill:#f5eefb;stroke:#ae91c0}
-    .tool .card {fill:#eaf6f1;stroke:#83ac9b}.control .card {fill:#f1f4f6;stroke:#a2b2bb}
-    .memory .card {fill:#fff2e9;stroke:#cc997c}.human .tag {fill:#76518b}.tool .tag {fill:#316f59}
-    .control .tag {fill:#4d6271}.memory .tag {fill:#945536}
-    .edge,.loop {fill:none;stroke:#466071;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
-    .loop {stroke:#8a4d37;stroke-dasharray:7 5}
+    text { font-family: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", sans-serif; fill: #1f2933; }
+    .n  { font-size: 15px; text-anchor: middle; }
+    .s  { font-size: 11px; text-anchor: middle; fill: #52606d; }
+    .l  { font-size: 12px; fill: #3e4c59; }
+    .lm { font-size: 12px; fill: #3e4c59; text-anchor: middle; }
+    .le { font-size: 12px; fill: #3e4c59; text-anchor: end; }
+    .t  { font-size: 14px; font-weight: 700; }
+    .h  { font-size: 12px; fill: #b23b3b; text-anchor: middle; font-weight: 700; }
+    .g  { fill: #dff5e1; stroke: #5fc272; stroke-width: 1.5; }
+    .b  { fill: #dceeff; stroke: #4c9be8; stroke-width: 1.5; }
+    .o  { fill: #ffe8d1; stroke: #f0a04e; stroke-width: 1.5; }
+    .r  { fill: #ffe1e1; stroke: #e26d6d; stroke-width: 1.5; }
+    .p  { fill: #eef6ff; stroke: #4c9be8; stroke-width: 1.2; }
+    .e  { fill: none; stroke: #6b7280; stroke-width: 2; }
+    .d  { fill: none; stroke: #6b7280; stroke-width: 2; stroke-dasharray: 7 5; }
+    .x  { fill: none; stroke: #b0b7c0; stroke-width: 1.2; stroke-dasharray: 2 5; }
   </style>
 </defs>
-<rect width="1280" height="1484" fill="#fff"/>
-<text x="52" y="62" class="title" text-anchor="start">여행 의견 조율 LangGraph</text>
-<text x="53" y="98" class="sub" text-anchor="start">방장의 여행 테마에서 출발해 여행지 → 숙소 → 음식점을 차례로 합의하는 설계안</text>
-<path d="M52 124 H1228" stroke="#cad4d9"/>
-<g id="flow">
-<path class="edge" d="M390 181 V203" marker-end="url(#arrow)"/>
-<path class="edge" d="M390 295 V329" marker-end="url(#arrow)"/>
-<path class="edge" d="M390 421 V455" marker-end="url(#arrow)"/>
-<path class="edge" d="M622 501 H789" marker-end="url(#arrow)"/>
-<path class="edge" d="M993 583 V643 H622" marker-end="url(#arrow)"/>
-<path class="edge" d="M390 688 V730" marker-end="url(#arrow)"/>
-<path class="edge" d="M390 824 V876" marker-end="url(#arrow)"/>
-<path class="edge" d="M622 901 H682 V780 H622" marker-end="url(#arrow)"/>
-<path class="edge" d="M622 927 H791" marker-end="url(#arrow)"/>
-<path class="edge" d="M791 957 H622" marker-end="url(#arrow)"/>
-<path class="edge" d="M390 974 V1020" marker-end="url(#arrow)"/>
-<path class="edge" d="M390 1112 V1158" marker-end="url(#arrow)"/>
-<path class="edge" d="M390 1250 V1300" marker-end="url(#arrow)"/>
-<path class="edge" d="M390 1392 V1428" marker-end="url(#arrow)"/>
-<path class="loop" d="M622 1066 H791" marker-end="url(#return)"/>
-<path class="loop" d="M622 1204 H791" marker-end="url(#return)"/>
-<path class="loop" d="M1192 1113 H1235 V249 H622" marker-end="url(#return)"/>
-<path class="loop" d="M993 1230 V1297" marker-end="url(#return)"/>
-<path class="loop" d="M1192 1345 H1235 V1115" marker-end="url(#return)"/>
-<path class="edge" d="M158 1346 H67 V249 H158" marker-end="url(#arrow)"/>
-</g>
-<g><rect x="338" y="144" width="104" height="37" rx="18" fill="#20364a"/><text x="390" y="169" class="terminal" text-anchor="middle">START</text></g>
-<text x="710" y="489" class="label" text-anchor="middle">Send × 참여자 수</text>
-<text x="790" y="630" class="label" text-anchor="middle">참여자별 후보·근거 반환</text>
-<text x="403" y="721" class="label" text-anchor="start">검증표를 토론에 전달</text>
-<text x="402" y="857" class="label" text-anchor="start">공개 발언·쟁점</text>
-<text x="693" y="843" class="label" text-anchor="start">추가 토론</text>
-<text x="708" y="917" class="label" text-anchor="middle">교착 · 검색 요청</text>
-<text x="705" y="979" class="label" text-anchor="middle">검증 결과</text>
-<text x="403" y="1005" class="label" text-anchor="start">조율한 추천안 또는 미해결 결과</text>
-<text x="403" y="1143" class="label" text-anchor="start">목표 충족</text>
-<text x="403" y="1281" class="label" text-anchor="start">승인 + 선택한 후보</text>
-<text x="705" y="1055" class="back" text-anchor="middle">목표 미달</text>
-<text x="705" y="1193" class="back" text-anchor="middle">거부 + 사유</text>
-<text x="991" y="236" class="back" text-anchor="middle">같은 단계 · 교훈을 읽고 재계획</text>
-<text x="1008" y="1273" class="back" text-anchor="start">재계획 한도 도달</text>
-<text x="79" y="1291" class="label" text-anchor="start">여행지·숙소 승인</text>
-<text x="79" y="1315" class="label" text-anchor="start">다음 단계</text>
-<text x="403" y="1417" class="label" text-anchor="start">음식점 승인</text>
-<g id="planner" class="agent">
-  <rect class="card" x="158" y="203" width="464" height="92" rx="12"/>
-  <text x="177" y="226" class="tag" text-anchor="start">Planning · Structured Output</text>
-  <text x="177" y="256" class="name" text-anchor="start">Planner | 이번 단계의 질문 설계</text>
-  <text x="177" y="282" class="detail" text-anchor="start">테마·앞서 확정한 장소·성찰 기록 → 공통 질문과 기준</text>
-</g>
-<g id="collect-input" class="human">
-  <rect class="card" x="158" y="329" width="464" height="92" rx="12"/>
-  <text x="177" y="352" class="tag" text-anchor="start">Human-in-the-Loop · 입력</text>
-  <text x="177" y="382" class="name" text-anchor="start">참여자별 답변과 조건 확인</text>
-  <text x="177" y="408" class="detail" text-anchor="start">같은 질문에 각자 응답하고 필수·선호 조건을 확인</text>
-</g>
-<g id="supervisor-dispatch" class="agent">
-  <rect class="card" x="158" y="455" width="464" height="92" rx="12"/>
-  <text x="177" y="478" class="tag" text-anchor="start">Supervisor · Conditional Edge · 상위 모델</text>
-  <text x="177" y="508" class="name" text-anchor="start">Supervisor | 개인 대리인에게 배정</text>
-  <text x="177" y="534" class="detail" text-anchor="start">공통 과업에 각자의 조건을 붙여 N개 작업으로 분기</text>
-</g>
-<g id="personal-worker" class="tool">
-  <rect class="card" x="791" y="329" width="401" height="240" rx="12"/>
-  <text x="810" y="353" class="tag">Parallelization · Subgraph · 중간급 모델</text>
-  <text x="810" y="383" class="name">개인 대리인 × N | 병렬 검색</text>
-  <text x="810" y="409" class="detail">같은 서브그래프에 각자의 조건을 전달</text>
-  <path class="edge" d="M792 501 H820 M820 501 V447 H847 M820 501 H847 M820 501 V548 H847"/>
-  <path class="edge" d="M1131 447 H1162 V548 H1131 M1131 501 H1192"/>
-  <circle cx="820" cy="501" r="4" fill="#466071"/>
-  <circle cx="1162" cy="501" r="4" fill="#466071"/>
-  <path class="edge" d="M1192 501 H1204 V583 H993"/>
-  <rect x="847" y="429" width="284" height="36" rx="7" fill="#fff" stroke="#83ac9b"/>
-  <rect x="847" y="483" width="284" height="36" rx="7" fill="#fff" stroke="#83ac9b"/>
-  <rect x="847" y="530" width="284" height="36" rx="7" fill="#fff" stroke="#83ac9b"/>
-  <text x="989" y="453" class="detail" text-anchor="middle">대리인 A → web_search</text>
-  <text x="989" y="507" class="detail" text-anchor="middle">대리인 B → web_search</text>
-  <text x="989" y="554" class="detail" text-anchor="middle">… 대리인 N → web_search</text>
-</g>
-<g id="supervisor-collect" class="control">
-  <rect class="card" x="158" y="596" width="464" height="92" rx="12"/>
-  <text x="177" y="619" class="tag" text-anchor="start">Fan-in · Reducer</text>
-  <text x="177" y="649" class="name" text-anchor="start">Supervisor | 제안을 모아 토론 소집</text>
-  <text x="177" y="675" class="detail" text-anchor="start">N개 결과를 합쳐 중복 장소를 정리하고 검증표 작성</text>
-</g>
-<g id="fighter" class="agent">
-  <rect class="card" x="158" y="732" width="464" height="92" rx="12"/>
-  <text x="177" y="755" class="tag" text-anchor="start">Multi-Agent · Fighter mode</text>
-  <text x="177" y="785" class="name" text-anchor="start">개인 대리인들의 토론</text>
-  <text x="177" y="811" class="detail" text-anchor="start">각자의 추천·양보 가능 조건·상대 제안에 대한 응답</text>
-</g>
-<g id="judge" class="agent">
-  <rect class="card" x="158" y="878" width="464" height="96" rx="12"/>
-  <text x="177" y="901" class="tag" text-anchor="start">Evaluator Subgraph · Conditional Edge · 상위 모델</text>
-  <text x="177" y="931" class="name" text-anchor="start">심판 | 합의 가능성 판단</text>
-  <text x="177" y="957" class="detail" text-anchor="start">공개 발언과 검증표 → 추천·추가 토론·절충 검색</text>
-</g>
-<g id="compromise" class="tool">
-  <rect class="card" x="791" y="878" width="401" height="116" rx="12"/>
-  <text x="810" y="901" class="tag" text-anchor="start">Subgraph · Tool Use</text>
-  <text x="810" y="931" class="name" text-anchor="start">절충 후보 검색과 검증</text>
-  <text x="810" y="957" class="detail" text-anchor="start">대화로 풀기 어려운 쟁점으로 다시 검색</text>
-  <text x="810" y="980" class="detail" text-anchor="start">검증한 새 후보와 남은 쟁점을 심판에게 반환</text>
-</g>
-<g id="monitor" class="control">
-  <rect class="card" x="158" y="1020" width="464" height="92" rx="12"/>
-  <text x="177" y="1043" class="tag" text-anchor="start">Goal Setting &amp; Monitoring</text>
-  <text x="177" y="1073" class="name" text-anchor="start">추천안이 단계 목표를 충족했는가?</text>
-  <text x="177" y="1099" class="detail" text-anchor="start">서로 다른 후보 3곳·근거·필수조건을 점검</text>
-</g>
-<g id="review" class="human">
-  <rect class="card" x="158" y="1158" width="464" height="92" rx="12"/>
-  <text x="177" y="1181" class="tag" text-anchor="start">Human-in-the-Loop · 승인</text>
-  <text x="177" y="1211" class="name" text-anchor="start">사람이 세 후보와 판정 근거 검토</text>
-  <text x="177" y="1237" class="detail" text-anchor="start">승인 시 1곳을 선택하고, 거부 시 이유를 남김</text>
-</g>
-<g id="reflexion" class="memory">
-  <rect class="card" x="791" y="1042" width="401" height="188" rx="12"/>
-  <text x="810" y="1065" class="tag" text-anchor="start">Reflexion · Episodic Memory</text>
-  <text x="810" y="1095" class="name" text-anchor="start">교훈을 기록하고 재계획</text>
-  <text x="810" y="1121" class="detail" text-anchor="start">목표 미달 또는 거부 사유를 평가</text>
-  <text x="810" y="1144" class="detail" text-anchor="start">실패 원인과 다음 검색 지침을 기록</text>
-  <text x="810" y="1167" class="detail" text-anchor="start">해당 단계의 reflections에 교훈을 누적</text>
-  <text x="810" y="1190" class="detail" text-anchor="start">재시도 여유가 있으면 Planner로 복귀</text>
-</g>
-<g id="progress" class="control">
-  <rect class="card" x="158" y="1300" width="464" height="92" rx="12"/>
-  <text x="177" y="1323" class="tag" text-anchor="start">Fixed Workflow · Progress</text>
-  <text x="177" y="1353" class="name" text-anchor="start">선택 결과 저장과 단계 전환</text>
-  <text x="177" y="1379" class="detail" text-anchor="start">여행지·숙소 승인 시에만 단계 인덱스를 증가</text>
-</g>
-<g id="on-hold" class="human">
-  <rect class="card" x="791" y="1299" width="401" height="92" rx="12"/>
-  <text x="810" y="1322" class="tag" text-anchor="start">Human-in-the-Loop · 보류</text>
-  <text x="810" y="1352" class="name" text-anchor="start">사람의 조건 조정 대기</text>
-  <text x="810" y="1378" class="detail" text-anchor="start">조건을 새로 합의하면 같은 단계에서 재개</text>
-</g>
-<g><rect x="338" y="1431" width="104" height="37" rx="18" fill="#20364a"/><text x="390" y="1456" class="terminal" text-anchor="middle">END</text></g>
-<text x="478" y="1456" class="label" text-anchor="start">여행 계획 확정</text>
+<rect width="1560" height="950" fill="#ffffff"/>
+
+<!-- ===== loops (top) ===== -->
+<path class="d" d="M1330,298 V56 H235 V292" marker-end="url(#a)"/>
+<text class="lm" x="780" y="46">item_index &lt; 3 → 다음 항목 (advance node가 item_index + 1을 update로 반환)</text>
+
+<path class="d" d="M490,150 V104 H1495 V292" marker-end="url(#a)"/>
+<text class="lm" x="900" y="96">retry_count == max_retries → 확정하지 않고 종료 (미합의 사유를 방장에게 보고)</text>
+
+<!-- reflect -->
+<rect class="g" x="420" y="150" width="140" height="64" rx="8"/>
+<text class="n" x="490" y="178">reflect</text>
+<text class="s" x="490" y="197">Reflexion · 교훈 누적</text>
+
+<path class="d" d="M760,298 V182"/>
+<path class="d" d="M1035,298 V182 H566" marker-end="url(#a)"/>
+<text class="l" x="768" y="250">G2 · G3 미달 (goal_met = False)</text>
+<text class="l" x="1043" y="250">승인 ≤ 50%</text>
+
+<path class="d" d="M420,182 H300 V292" marker-end="url(#a)"/>
+<text class="l" x="308" y="246">재계획</text>
+<text class="l" x="308" y="262" style="font-size:11px">retry &lt; max_retries</text>
+
+<!-- ===== main row ===== -->
+<rect class="g" x="40" y="298" width="100" height="64" rx="8"/>
+<text class="n" x="90" y="336" style="font-size:18px">START</text>
+
+<rect class="g" x="200" y="298" width="130" height="64" rx="8"/>
+<text class="n" x="265" y="326">planner</text>
+<text class="s" x="265" y="345">항목별 공통 질문</text>
+
+<rect class="b" x="420" y="298" width="140" height="64" rx="8"/>
+<text class="n" x="490" y="326">supervisor</text>
+<text class="s" x="490" y="345">쟁점 추출 · 발언자 지목</text>
+
+<rect class="b" x="690" y="298" width="140" height="64" rx="8"/>
+<text class="n" x="760" y="326">judge</text>
+<text class="s" x="760" y="345">심판 (SubGraph)</text>
+
+<rect class="r" x="960" y="298" width="150" height="64" rx="8"/>
+<text class="n" x="1035" y="326">hitl_review</text>
+<text class="s" x="1035" y="345">HITL ② · 승인 / 거부</text>
+<text class="s" x="1035" y="384">interrupt(후보 3개 + 근거)</text>
+<text class="s" x="1035" y="400">Command(resume=…)로 재개</text>
+<text class="h" x="1035" y="418" style="font-size:11px">끼어들기: 조건 · 부탁을 바꾸면 supervisor로 (토론 재개)</text>
+
+<rect class="g" x="1230" y="298" width="140" height="64" rx="8"/>
+<text class="n" x="1300" y="326">advance</text>
+<text class="s" x="1300" y="345">확정 저장 · index + 1</text>
+
+<rect class="g" x="1450" y="298" width="90" height="64" rx="8"/>
+<text class="n" x="1495" y="336" style="font-size:18px">END</text>
+
+<path class="e" d="M140,330 H194" marker-end="url(#a)"/>
+<path class="e" d="M330,330 H414" marker-end="url(#a)"/>
+<path class="d" d="M560,330 H684" marker-end="url(#a)"/>
+<text class="lm" x="622" y="320">토론 종료</text>
+<path class="d" d="M830,330 H954" marker-end="url(#a)"/>
+<text class="lm" x="892" y="320">goal_met = True</text>
+<path class="d" d="M1110,330 H1224" marker-end="url(#a)"/>
+<text class="lm" x="1167" y="320">승인 &gt; 50%</text>
+<path class="d" d="M1370,330 H1444" marker-end="url(#a)"/>
+<text class="lm" x="1410" y="386">item_index == 3</text>
+
+<!-- fixed workflow note -->
+<text class="l" x="40" y="402" style="font-weight:700">항목 순서 (fixed workflow)</text>
+<text class="l" x="48" y="424">1. 여행지</text>
+<text class="l" x="48" y="444">2. 숙소</text>
+<text class="l" x="48" y="464">3. 음식</text>
+
+<!-- personal agents (Send) -->
+<rect class="b" x="432" y="482" width="140" height="60" rx="8"/>
+<rect class="b" x="426" y="476" width="140" height="60" rx="8"/>
+<rect class="b" x="420" y="470" width="140" height="60" rx="8"/>
+<text class="n" x="490" y="496">personal_agent</text>
+<text class="s" x="490" y="515">× N (SubGraph)</text>
+<text class="h" x="494" y="564">HITL ① · research는 조건 입력부터</text>
+
+<path class="d" d="M465,362 V464" marker-end="url(#a)"/>
+<path class="e" d="M515,470 V368" marker-end="url(#a)"/>
+<text class="le" x="455" y="408">Send (개수는 runtime에 결정)</text>
+<text class="le" x="455" y="425" style="font-size:11px">research: 전원 병렬 · debate: 한 명씩 받아치기</text>
+<text class="l" x="525" y="408">Regular Edge로</text>
+<text class="l" x="525" y="425">supervisor에 복귀</text>
+
+<!-- goal -->
+<rect x="730" y="428" width="435" height="150" rx="8" fill="#fffbea" stroke="#d9b84a" stroke-width="1.2"/>
+<text class="t" x="746" y="451">Goal</text>
+<text class="l" x="746" y="474" style="font-weight:700">G1 · 참여 인원의 50%를 초과해 승인한다</text>
+<text class="l" x="760" y="490" style="font-size:11px">hitl_review에서 각자 누른 승인 / 거부를 집계한다</text>
+<text class="l" x="746" y="512" style="font-weight:700">G2 · 지역 · 숙소 · 음식점이 실제로 존재한다</text>
+<text class="l" x="760" y="528" style="font-size:11px">judge 점검 · 후보마다 web_search 출처로 이름과 위치를 확인했다</text>
+<text class="l" x="746" y="550" style="font-weight:700">G3 · 선택의 근거가 그래프 안에 존재한다</text>
+<text class="l" x="760" y="566" style="font-size:11px">judge 점검 · 이유마다 State의 조건 · 검색 결과 · 토론 발언을 인용한다</text>
+
+<!-- legend -->
+<rect x="1190" y="440" width="350" height="128" rx="8" fill="#fafafa" stroke="#dcdcd6"/>
+<path class="e" d="M1206,464 H1256" marker-end="url(#a)"/>
+<text class="l" x="1268" y="468">Regular Edge (항상 이동)</text>
+<path class="d" d="M1206,490 H1256" marker-end="url(#a)"/>
+<text class="l" x="1268" y="494">Conditional Edge (Routing Function)</text>
+<rect class="g" x="1206" y="508" width="22" height="16" rx="3"/><text class="l" x="1236" y="521">일반 Node</text>
+<rect class="b" x="1330" y="508" width="22" height="16" rx="3"/><text class="l" x="1360" y="521">LLM Agent / SubGraph</text>
+<rect class="r" x="1206" y="536" width="22" height="16" rx="3"/><text class="l" x="1236" y="549">HITL (interrupt)</text>
+<rect class="o" x="1330" y="536" width="22" height="16" rx="3"/><text class="l" x="1360" y="549">SubGraph 내부 Node</text>
+
+<!-- connectors to panels -->
+<path class="x" d="M490,572 L380,620"/>
+<path class="x" d="M708,362 V620"/>
+
+<!-- ===== Panel A: personal_agent ===== -->
+<rect class="p" x="40" y="620" width="665" height="305" rx="10"/>
+<text class="t" x="60" y="648">SubGraph · personal_agent (참여자 1명분)</text>
+
+<path class="d" d="M85,726 V684 H455 V708" marker-end="url(#a)"/>
+<text class="lm" x="270" y="677" style="font-size:11px">mode = debate (조건 입력을 건너뜀 · 한 차례씩 말한다)</text>
+
+<rect class="g" x="55" y="726" width="60" height="40" rx="20"/><text class="n" x="85" y="751" style="font-size:13px">START</text>
+<rect class="r" x="165" y="714" width="155" height="64" rx="8"/>
+<text class="n" x="242" y="742">collect_conditions</text>
+<text class="s" x="242" y="761">HITL ① · interrupt(질문)</text>
+<rect class="o" x="385" y="714" width="140" height="64" rx="8"/>
+<text class="n" x="455" y="742">agent</text>
+<text class="s" x="455" y="761">LLM + bind_tools</text>
+<rect class="g" x="625" y="726" width="65" height="40" rx="20"/><text class="n" x="657" y="751" style="font-size:13px">END</text>
+<rect class="o" x="380" y="826" width="150" height="60" rx="8"/>
+<text class="n" x="455" y="852">tools (ToolNode)</text>
+<text class="s" x="455" y="871">web_search · image_search</text>
+
+<path class="d" d="M115,746 H159" marker-end="url(#a)"/>
+<text class="lm" x="138" y="796" style="font-size:11px">mode = research</text>
+<path class="e" d="M320,746 H379" marker-end="url(#a)"/>
+<text class="s" x="242" y="826">자기 사용자의 답을 기다림</text>
+<text class="s" x="242" y="842">Command(resume=답)으로 재개</text>
+<path class="d" d="M525,746 H619" marker-end="url(#a)"/>
+<text class="lm" x="572" y="736" style="font-size:11px">tool_calls 없음</text>
+<path class="d" d="M430,778 V820" marker-end="url(#a)"/>
+<text class="le" x="420" y="806" style="font-size:11px">tool_calls 있음</text>
+<path class="e" d="M480,826 V784" marker-end="url(#a)"/>
+<text class="l" x="490" y="806" style="font-size:11px">ToolMessage (결과 반환)</text>
+<text class="s" x="455" y="909">agent 뒤 Conditional Edge = tools_condition</text>
+
+<!-- ===== Panel B: judge ===== -->
+<rect class="p" x="730" y="620" width="810" height="305" rx="10"/>
+<text class="t" x="750" y="648">SubGraph · judge (심판 에이전트)</text>
+
+<rect class="g" x="750" y="726" width="60" height="40" rx="20"/><text class="n" x="780" y="751" style="font-size:13px">START</text>
+<rect class="o" x="860" y="714" width="150" height="64" rx="8"/>
+<text class="n" x="935" y="742">evaluate</text>
+<text class="s" x="935" y="761">공정성 계산 · 조율 판정</text>
+<rect class="o" x="1275" y="714" width="170" height="64" rx="8"/>
+<text class="n" x="1360" y="742">select_top3</text>
+<text class="s" x="1360" y="761">후보 3개 · 맞교환 · goal_met</text>
+<rect class="g" x="1465" y="726" width="60" height="40" rx="20"/><text class="n" x="1495" y="751" style="font-size:13px">END</text>
+
+<rect class="o" x="1040" y="826" width="160" height="60" rx="8"/>
+<text class="n" x="1120" y="852">compromise</text>
+<text class="s" x="1120" y="871">절충안 · LLM + bind_tools</text>
+<rect class="o" x="1290" y="826" width="140" height="60" rx="8"/>
+<text class="n" x="1360" y="852">tools (ToolNode)</text>
+<text class="s" x="1360" y="871">web_search</text>
+
+<path class="e" d="M810,746 H854" marker-end="url(#a)"/>
+<path class="d" d="M1010,746 H1269" marker-end="url(#a)"/>
+<text class="lm" x="1140" y="736">조율 가능</text>
+<path class="d" d="M935,778 V856 H1034" marker-end="url(#a)"/>
+<text class="le" x="1028" y="876" style="font-size:11px">상충 · 대화로 미해결</text>
+<path class="d" d="M1200,844 H1284" marker-end="url(#a)"/>
+<text class="lm" x="1244" y="836" style="font-size:11px">tool_calls 있음</text>
+<path class="e" d="M1290,870 H1206" marker-end="url(#a)"/>
+<text class="lm" x="1246" y="888" style="font-size:11px">ToolMessage</text>
+<path class="d" d="M1120,826 V802 H1320 V784" marker-end="url(#a)"/>
+<text class="lm" x="1220" y="795" style="font-size:11px">tool_calls 없음</text>
+<path class="e" d="M1445,746 H1459" marker-end="url(#a)"/>
 </svg>

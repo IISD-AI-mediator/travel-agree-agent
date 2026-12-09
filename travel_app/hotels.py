@@ -111,6 +111,15 @@ def _lowest(value):
     return _positive(value.get("extracted_lowest")) if isinstance(value, dict) else None
 
 
+def _image(prop):
+    """Google 호텔이 주는 숙소 사진 한 장 (대화방의 장소 카드에 쓴다)"""
+    for item in prop.get("images") if isinstance(prop.get("images"), list) else []:
+        url = item.get("thumbnail") if isinstance(item, dict) else None
+        if isinstance(url, str) and url.startswith("https://"):
+            return url
+    return None
+
+
 def to_prop(prop):
     gps = prop.get("gps_coordinates")
     located = isinstance(gps, dict) and is_number(gps.get("latitude")) and is_number(gps.get("longitude"))
@@ -129,6 +138,7 @@ def to_prop(prop):
         "rating": half_up(rating * 10) / 10 if is_number(rating) else None,
         "ratingCount": prop["reviews"] if is_number(prop.get("reviews")) else None,
         "description": prop["description"] if isinstance(prop.get("description"), str) else "",
+        "image": _image(prop),
     }
 
 
@@ -262,7 +272,7 @@ class Hotels:
             "summary": prop["description"], "website": prop["link"], "mapsUri": maps_search(prop["name"]),
             "amenities": [], "reviews": [], "hours": [],
             "hotelAmenities": prop["amenities"], "hotelClass": prop["hotelClass"], "hotelInfo": prop["info"],
-            "stayPrice": stay_price,
+            "stayPrice": stay_price, "image": prop["image"],
         }
 
     def search_hotels(self, query, check_in, nights=1, adults=2):
@@ -343,6 +353,8 @@ class Hotels:
                 cand["hotelClass"] = prop["hotelClass"]
             if prop["info"]:
                 cand["hotelInfo"] = prop["info"]
+            if prop["image"]:
+                cand["image"] = prop["image"]
             price = self.price_of(prop, trip)
             if not price:
                 continue  # 그 날짜에 요금이 안 나온 곳 (만실 등)
