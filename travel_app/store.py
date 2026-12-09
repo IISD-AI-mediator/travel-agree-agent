@@ -270,7 +270,8 @@ def replan(room, sk):
         mine = part["st"][sk]
         kept = [{"id": cond["id"], "label": cond["label"], "type": cond["type"], "limit": cond["limit"],
                  "level": cond["level"]} for cond in mine["conds"] if cond["level"]]
-        part["st"][sk] = {**new_part_stage(), "kept": kept, "seq": mine["seq"]}
+        # 끼어든 횟수는 이어 간다: 다시 계획해도 한 항목에 MAX_INTERVENTIONS번이다
+        part["st"][sk] = {**new_part_stage(), "kept": kept, "seq": mine["seq"], "interventions": mine["interventions"]}
     room["hold"] = None
     room["next_at"] = 0
 

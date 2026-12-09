@@ -113,6 +113,20 @@ class GraphFlowTests(FlowCase, unittest.TestCase):
         self.assertTrue(cited and all(item["label"] and item["owners"] for item in cited))
         self.assertEqual(view["need"], 2)
 
+    def test_intervention_count_survives_a_replan(self):
+        ctx = self.use()
+        room, (a, b) = ctx.setup(["가", "나"])
+        ctx.start(room, (a, b), "dest", ["want:바다", "want:역사"], default="must")
+        ctx.review(room)
+        ctx.act(room, a, "intervene", text="say:바다 얘기를 더 해 줘")
+        ctx.review(room)
+        ctx.vote(room, a, True)
+        ctx.vote(room, b, False, reason="역사 유적이 없어요")
+        ctx.until(lambda: ctx.phase(room) == "collect" and ctx.cur(room)["questions"])
+        mine = lambda part: next(p for p in room["parts"] if p["id"] == part.id)["st"]["dest"]["interventions"]
+        self.assertEqual(mine(a), 1, "다시 계획해도 한 항목에 쓴 끼어들기 횟수는 그대로다")
+        self.assertEqual(mine(b), 0)
+
     def test_uncited_reasons_fail_the_goal_and_replan(self):
         def strip(task, payload, out):
             if task == "judge":
