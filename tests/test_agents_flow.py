@@ -49,6 +49,34 @@ class AgentFlowTests(FlowCase, unittest.TestCase):
         for word in ("강도", "말투", "꼭 지켜요", "양보 가능해요", "조건", "("):
             self.assertFalse(any(word in m["text"] for m in spoken), "설정 이름이나 꼬리표를 대화에 넣지 않는다")
 
+    def test_choosing_chat_twice_opens_one_greeting_without_an_error(self):
+        """대화형을 두 번 누르면(첫마디를 기다리는 사이 또 누름) 요청이 겹친다. 첫마디는 하나만 남고 오류가 나지 않는다"""
+        nested = []
+
+        def press_again(task, payload, out):
+            if task == "chatReply" and not nested:
+                nested.append(True)
+                ctx.act(room, a, "method", stage="dest", method="chat")  # 첫 요청이 AI를 기다리는 사이 들어온 둘째 요청
+
+        ctx = self.use(edit=press_again)
+        room, (a, b) = ctx.setup(["가", "나"])
+        ctx.act(room, a, "method", stage="dest", method="chat")
+        my = ctx.view(room, a)["cur"]["my"]
+        self.assertTrue(nested, "둘째 요청이 실제로 겹쳤다")
+        self.assertEqual([m["role"] for m in my["chat"]], ["agent"], "첫마디는 하나만 남는다")
+        self.assertEqual(my["method"], "chat")
+        # 대화 중에 답변이 바뀐 경우는 여전히 거절한다 (말을 보낸 사이 다른 말이 먼저 저장됨)
+        nested.clear()
+
+        def talk_again(task, payload, out):
+            if task == "chatReply" and not nested:
+                nested.append(True)
+                ctx.act(room, a, "chat", stage="dest", text="want:산")
+
+        ctx.model.edit = talk_again
+        with self.assertRaisesRegex(Problem, "답변이 바뀌었어요"):
+            ctx.act(room, a, "chat", stage="dest", text="want:바다")
+
     def test_failed_ai_call_stops_and_retry_continues(self):
         broken = ["designQuestions"]
         ctx = self.use(fail=lambda task, payload: task == broken[0])

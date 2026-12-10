@@ -215,6 +215,10 @@ class Actions:
 
         def finish_turn(room):
             _, mine, _ = input_stage(room, part_of(room, pid), sk)
+            if method == "chat" and not say and mine["chat"]:
+                # 대화형을 고르는 요청이 겹쳤다(두 번 누름): 먼저 끝난 요청이 첫마디를 이미 적었다. 오류 없이 그것을 쓴다
+                mine["method"] = "chat"
+                return
             check_input_snapshot(mine, original)
             if user_message:
                 mine["chat"].append(user_message)

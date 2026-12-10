@@ -359,7 +359,7 @@ function Invite({ pub, onNext, toast }) {
       <span class="label">초대 링크</span>
       <div class="field" style="font-size:14px;overflow:hidden;white-space:nowrap">${link.replace(/^https?:\/\//, '')}</div>
       <button class=${`btn icon${copied ? ' done' : sent ? ' ghost' : ''}`} style="margin-top:8px" onClick=${copyLink}>
-        ${copied ? html`<${Icon} name="check" />링크를 복사했어요 · 다시 복사` : html`<${Icon} name="copy" />초대 링크 복사`}
+        ${copied ? html`<${Icon} name="check" />링크를 복사했어요` : html`<${Icon} name="copy" />초대 링크 복사`}
       </button>
       <span class="sr" role="status">${copied ? '링크를 복사했어요' : ''}</span>
       <button class="qrbox" aria-label="초대 링크 QR 코드 크게 보기" onClick=${() => { setQr(true); mark('qr'); }}>
@@ -827,7 +827,17 @@ function InputFlow({ view, act, frame }) {
   // 한 화면 입력: 답과 중요도를 함께 보낸다. 모두 표시됐으면 확인 화면 없이 바로 제출된다
   const sendForm = async (body) => { setBusy(true); const ok = await act('form', { stage, ...body }); setBusy(false); if (ok) setStep('confirm'); };
   const more = async () => { if (await act('more', { stage })) setStep('chat'); };
-  const choose = async (method) => { if (await act('method', { stage, method })) setStep(method); };
+  // 대화형을 처음 고르면 대리인이 첫마디를 쓴다(AI 호출). 그동안 준비 중으로 보여 주고, 다시 눌러도 한 번만 보낸다
+  const picking = useRef(false);
+  const [opening, setOpening] = useState(false);
+  const choose = async (method) => {
+    if (picking.current) return;
+    picking.current = true;
+    if (method === 'chat' && !my.chat.length) setOpening(true);
+    const ok = await act('method', { stage, method });
+    picking.current = false; setOpening(false);
+    if (ok) setStep(method);
+  };
   const s = step === 'confirm' && !my.drafted ? (my.method || 'method') : step;
   if (cur.preparing) {
     // planner가 이 항목의 질문을 만드는 중
@@ -836,6 +846,7 @@ function InputFlow({ view, act, frame }) {
     </div><//>`;
   }
   if (busy) return html`<${Frame} ...${frame}><div class="center"><div class="spin"></div><p class="sub">Agent가 조건을 정리하고 있어요.</p></div><//>`;
+  if (opening) return html`<${Frame} ...${frame}><div class="center"><div class="spin"></div><p class="sub">내 Agent가 대화를 준비하고 있어요.</p></div><//>`;
   if (my.inputConflict) return html`<${CorrectInput} key=${my.inputConflict.id} view=${view} act=${act} frame=${frame} onDone=${done} />`;
   if (s === 'confirm') {
     return html`<${Confirm} view=${view} act=${act} frame=${frame} onMore=${more}
