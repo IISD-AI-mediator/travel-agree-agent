@@ -174,6 +174,18 @@ def agreed(picks, pids):
     return bool(chosen) and all(chosen) and len(set(chosen)) == 1
 
 
+def reject_reasons(review, pid):
+    """한 사람이 거부한 후보마다 적은 이유 {후보 id: 글}.
+
+    예전에 저장된 방에는 이유가 사람마다 글 하나로 남아 있다: 그 사람이 거부한 후보 모두에 붙인다.
+    """
+    saved = review["reasons"].get(pid) or {}
+    ballot = review["votes"].get(pid) or {}
+    if isinstance(saved, str):
+        saved = {ident: saved for ident in review["cands"]}
+    return {ident: saved[ident] for ident in review["cands"] if saved.get(ident) and ballot.get(ident) is False}
+
+
 def tally(votes, cand_ids, total):
     """G1 집계. 참여 인원의 50%를 초과해 승인한 후보만 통과한다 (정확히 50%는 통과하지 못한다).
 

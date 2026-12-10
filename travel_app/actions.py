@@ -630,9 +630,13 @@ class Actions:
         if set(votes) != set(review["cands"]) or any(type(value) is not bool for value in votes.values()):
             raise Problem("후보마다 승인 또는 거부를 골라 주세요.", code="bad_vote")
         review["votes"][part["id"]] = {ident: votes[ident] for ident in review["cands"]}
-        reason = " ".join(str(body.get("reason") or "").split())[:200]
-        if reason:
-            review["reasons"][part["id"]] = reason
+        # 거부한 이유는 후보마다 따로 받는다. 승인한 후보에 딸려 온 글은 버린다
+        given = body.get("reasons") if isinstance(body.get("reasons"), dict) else {}
+        reasons = {ident: " ".join(str(given.get(ident) or "").split())[:200]
+                   for ident in review["cands"] if votes[ident] is False}
+        reasons = {ident: text for ident, text in reasons.items() if text}
+        if reasons:
+            review["reasons"][part["id"]] = reasons
         else:
             review["reasons"].pop(part["id"], None)
         total = len(room["parts"])

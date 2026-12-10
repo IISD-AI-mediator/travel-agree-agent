@@ -321,9 +321,11 @@ def review_view(room, me, sk):
     return {
         "ranking": ranking_view(room, sk, stage["judge"], leveled(me["st"][sk])),
         "judge": judge_view(room, stage["judge"], sk),
-        "myVotes": dict(ballot) if ballot else None, "myReason": review["reasons"].get(me["id"], ""),
+        "myVotes": dict(ballot) if ballot else None, "myReasons": decisions.reject_reasons(review, me["id"]),
         "voted": [part["name"] for part in room["parts"] if part["id"] in review["votes"]],
         "waiting": [part["name"] for part in room["parts"] if part["id"] not in review["votes"]],
+        "people": [{"name": part["name"], "me": part["id"] == me["id"], "voted": part["id"] in review["votes"]}
+                   for part in room["parts"]],
         "total": len(room["parts"]), "need": len(room["parts"]) // 2 + 1,
     }
 

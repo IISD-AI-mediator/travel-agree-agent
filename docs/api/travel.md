@@ -78,7 +78,7 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 | `counts` | `total`, `submitted`, `cands` |
 | `research` | 내 대리인의 조사: `status`(`wait`, `run`, `done`), `log[]`, `cands[]`, `step`, `agents[]`(`name`, `me`, `status`, `found`) |
 | `debate` | 토론이 열린 뒤에 있다: `msgs[]`, `priv[]`, `typing`, `round`, `maxRounds`, `closing`, `picks[]`, `board[]`, `canIntervene`, `left`, `maxInterventions` |
-| `review` | `phase`가 `review`일 때 있다: `ranking[]`, `judge`, `myVotes`, `myReason`, `voted[]`, `waiting[]`, `total`, `need` |
+| `review` | `phase`가 `review`일 때 있다: `ranking[]`, `judge`, `myVotes`, `myReasons`(`{거부한 후보 id: 이유}`), `voted[]`, `waiting[]`, `people[]`(`name`, `me`, `voted`), `total`, `need` |
 
 `cur.error`가 있으면 흐름은 멈춰 있고, 아무 참여자나 `retry`를 보내면 저장된 단계부터 이어 간다.
 
@@ -108,7 +108,7 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 | `preview` | `intensity`, `tone`, `style` | 설정대로 쓴 발언 한 줄. `data.text`로 돌려준다 |
 | `hold` | `on`(`true`/`false`) | 끼어들 말을 쓰는 동안 대화를 멈춰 둔다. 화면이 쓰는 동안 4초마다 다시 보낸다 |
 | `intervene` | `text`(200자까지) | 내 대리인에게 말한다. `phase`가 `debate`, `judge`, `review`일 때 받는다. 항목마다 3번 |
-| `vote` | `votes`: `{후보 id: true|false}`(심판의 후보 전부), `reason`(200자까지, 선택) | 후보마다 승인 또는 거부를 보낸다. 전원이 보내기 전에는 다시 보내 바꿀 수 있다 |
+| `vote` | `votes`: `{후보 id: true|false}`(심판의 후보 전부), `reasons`: `{거부한 후보 id: 이유}`(후보마다 200자까지, 선택) | 후보마다 승인 또는 거부를 보낸다. 승인한 후보에 적은 이유는 버린다. 전원이 보내기 전에는 다시 보내 바꿀 수 있다 |
 | `ack` | `stage` | 그 항목의 결과를 확인했다 |
 | `retry` | – | 멈춘 흐름을 다시 시도한다 |
 

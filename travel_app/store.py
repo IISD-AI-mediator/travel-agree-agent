@@ -69,7 +69,7 @@ def new_stage(key):
         "debate": None,       # 토론 기록과 진행 상태 (new_debate)
         "judge": None,        # 심판의 판단: 후보 3곳과 근거
         "compromise": None,   # 심판이 요청한 절충 후보 검색
-        "review": None,       # HITL ②: {cands, votes: {pid: {후보 id: bool}}, reasons: {pid: 글}}
+        "review": None,       # HITL ②: {cands, votes: {pid: {후보 id: bool}}, reasons: {pid: {거부한 후보 id: 글}}}
         "reflect": None,      # 다시 계획해야 하는 이유: {why: 'goal' | 'vote', ...}
         "winner": None,       # 승인 집계로 정해진 후보 (advance가 확정한다)
         "error": None, "result": None,

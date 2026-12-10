@@ -31,6 +31,9 @@ class GraphFlowTests(FlowCase, unittest.TestCase):
         # 승인 / 거부: 절반을 넘겨야 확정된다
         ctx.vote(room, a, [review["cands"][0]])
         self.assertEqual(ctx.phase(room), "review", "모두 누를 때까지 기다린다")
+        waiting = ctx.view(room, a)["cur"]["review"]
+        self.assertEqual([(p["name"], p["me"], p["voted"]) for p in waiting["people"]],
+                         [("가", True, True), ("나", False, False)], "기다리는 화면에 누가 보냈는지 보여 준다 (1/2)")
         ctx.vote(room, b, [review["cands"][0]])
         ctx.until(lambda: room["results"].get("dest"))
         self.assertEqual(room["results"]["dest"]["candId"], review["cands"][0])
@@ -112,6 +115,29 @@ class GraphFlowTests(FlowCase, unittest.TestCase):
         cited = [*first["reflected"], *first["conceded"]]
         self.assertTrue(cited and all(item["label"] and item["owners"] for item in cited))
         self.assertEqual(view["need"], 2)
+
+    def test_reject_reasons_are_kept_per_candidate(self):
+        seen = []
+        ctx = self.use(edit=lambda task, payload, out: seen.append(payload) if task == "reflect" else None)
+        room, (a, b) = ctx.setup(["가", "나"])
+        ctx.start(room, (a, b), "dest", ["want:바다", "want:역사"], default="must")
+        first, second, third = ctx.review(room)["cands"]
+        ctx.vote(room, a, [first], reasons={first: "승인한 곳의 글은 버린다", second: "  너무   멀어요 ", third: ""})
+        mine = ctx.view(room, a)["cur"]["review"]
+        self.assertEqual(mine["myReasons"], {second: "너무 멀어요"}, "거부한 후보에 적은 이유만 후보별로 남는다")
+        self.assertEqual(ctx.view(room, b)["cur"]["review"]["myReasons"], {}, "다른 사람의 이유는 보이지 않는다")
+        ctx.vote(room, b, False, reasons={first: "역사 유적이 없어요"})
+        ctx.until(lambda: seen)
+        names = {ident: room["cands"][ident]["name"] for ident in (first, second, third)}
+        by_name = {vote["participant"]: vote["rejected"] for vote in seen[0]["votes"]}
+        self.assertEqual(by_name["가"], [{"candidate": names[second], "reason": "너무 멀어요"},
+                                        {"candidate": names[third], "reason": ""}], "회고는 후보마다 거부 이유를 읽는다")
+        self.assertEqual(by_name["나"][0], {"candidate": names[first], "reason": "역사 유적이 없어요"})
+
+    def test_legacy_single_reason_covers_every_rejected_candidate(self):
+        review = {"cands": ["x", "y"], "votes": {"p": {"x": True, "y": False}}, "reasons": {"p": "예산을 넘겨요"}}
+        self.assertEqual(decisions.reject_reasons(review, "p"), {"y": "예산을 넘겨요"})
+        self.assertEqual(decisions.reject_reasons(review, "q"), {})
 
     def test_intervention_count_survives_a_replan(self):
         ctx = self.use()

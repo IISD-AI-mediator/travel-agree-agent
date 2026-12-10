@@ -859,7 +859,7 @@ class Workflow:
         sk = cur_key(snapshot)
         stage = snapshot["stages"][sk]
         names = {part["id"]: part["name"] for part in snapshot["parts"]}
-        verdict, review = stage["judge"] or {}, stage["review"] or {"votes": {}, "reasons": {}}
+        verdict, review = stage["judge"] or {}, stage["review"] or {"cands": [], "votes": {}, "reasons": {}}
         ids = verdict.get("candidate_ids") or []
         counted = decisions.tally(review["votes"], ids, len(snapshot["parts"]))
 
@@ -873,8 +873,10 @@ class Workflow:
             "candidates": [{"name": name_of(row["id"]), "why": row["why"], "approvals": counted["counts"].get(row["id"], 0)}
                            for row in verdict.get("ranking") or []],
             "votes": [{"participant": names[pid], "approved": [name_of(i) for i in ids if ballot.get(i) is True],
-                       "rejected": [name_of(i) for i in ids if ballot.get(i) is False],
-                       "reason": review["reasons"].get(pid, "")} for pid, ballot in review["votes"].items()],
+                       "rejected": [{"candidate": name_of(i), "reason": why.get(i, "")}
+                                    for i in ids if ballot.get(i) is False]}
+                      for pid, ballot in review["votes"].items()
+                      for why in [decisions.reject_reasons(review, pid)]],
             "conditions": [{"owner": names[c["pid"]], "label": c["label"], "level": c["level"]}
                            for c in conds_of(snapshot, sk)],
             "lessons": [item["text"] for item in snapshot["reflections"] if item["stage"] == sk],

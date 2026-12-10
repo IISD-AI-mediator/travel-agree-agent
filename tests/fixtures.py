@@ -458,7 +458,8 @@ class FakeModel:
 
     def reflect(self, p):
         why = {"vote": "절반을 넘게 승인받은 후보가 없었어요", "goal": "모두의 꼭 지켜요를 지키는 후보를 찾지 못했어요"}
-        reasons = [vote["reason"] for vote in p.get("votes", []) if vote.get("reason")]
+        reasons = list(dict.fromkeys(item["reason"] for vote in p.get("votes", [])
+                                     for item in vote["rejected"] if item["reason"]))
         return {"lesson": f'{p["attempt"]}번째 시도: {why.get(p["why"]["why"], "합의하지 못했어요")}.'
                           + (f' 거부 이유: {" / ".join(reasons[:2])}.' if reasons else "") + " 조건을 좁혀 다시 물어요."}
 
@@ -629,11 +630,16 @@ class Context:
         self.until(lambda: self.phase(room) == "review" or self.cur(room)["error"] or room["failed"], timeout)
         return self.cur(room)["review"]
 
-    def vote(self, room, part, approve=True, reason=""):
-        """approve: True(모두 승인) · False(모두 거부) · 승인할 후보 id 목록"""
+    def vote(self, room, part, approve=True, reason="", reasons=None):
+        """approve: True(모두 승인) · False(모두 거부) · 승인할 후보 id 목록
+
+        reason: 거부한 후보 모두에 같은 이유를 적는다 · reasons: {후보 id: 이유}를 그대로 보낸다
+        """
         cands = self.cur(room)["review"]["cands"]
         votes = {ident: (approve if isinstance(approve, bool) else ident in approve) for ident in cands}
-        self.act(room, part, "vote", votes=votes, reason=reason)
+        if reasons is None:
+            reasons = {ident: reason for ident in cands if reason and not votes[ident]}
+        self.act(room, part, "vote", votes=votes, reasons=reasons)
 
     def decide(self, room, parts, stage, said, levels=None, default="flex"):
         """한 항목을 끝까지: 조건 → 조사 → 토론 → 심판 → 모두 1순위를 승인"""

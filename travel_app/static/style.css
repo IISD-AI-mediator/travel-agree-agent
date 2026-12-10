@@ -175,7 +175,10 @@ input.field:focus { outline: none; border-color: var(--ink); }
 .on > .radio::after, .on .radio::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--ink); }
 
 .rank { border: 1px solid var(--field); border-radius: var(--r); padding: 14px; background: #fff; }
-.rank + .rank { margin-top: 12px; }
+.rank + .rank, .whyno + .rank { margin-top: 12px; }
+.whyno { margin-top: 8px; padding: 12px 14px; border: 1px solid var(--field); border-radius: var(--r); background: var(--card); animation: fade .16s ease-out; }
+.whyno label { display: block; font-size: 13px; font-weight: 700; margin-bottom: 8px; }
+.card .rw .k small { display: block; font-size: 12.5px; color: var(--mute); margin-top: 2px; }
 .rank .hd { display: flex; align-items: center; gap: 10px; }
 .rank .no { width: 28px; height: 28px; border-radius: 7px; background: var(--chip); display: grid; place-items: center; font-weight: 700; font-size: 14px; flex: none; }
 .rank .hd b { font-size: 17px; }
@@ -329,6 +332,9 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 .spin { width: 22px; height: 22px; border: 2.5px solid var(--chip); border-top-color: var(--ink); border-radius: 50%; animation: rot .8s linear infinite; }
 @keyframes rot { to { transform: rotate(360deg); } }
 .status { display: flex; align-items: center; gap: 10px; margin-top: 18px; font-size: 13.5px; color: var(--ink-2); }
+.status .spin { flex: none; }
+.waitbar { height: 6px; margin-top: 18px; border-radius: 999px; background: var(--chip); overflow: hidden; }
+.waitbar i { display: block; height: 100%; border-radius: 999px; background: var(--ink); transition: width .3s ease-out; }
 
 /* 조건 검증 결과 · 출처 · 오류 */
 .checks { display: flex; flex-direction: column; gap: 10px; }

@@ -993,8 +993,9 @@ function Cites({ title, items, kind }) {
     </div>`;
 }
 
-/** 후보 한 곳: 왜 이 순위인지 → 반영한 조건 → 절충한 점. 긴 글 대신 항목으로 나눠 보여 준다 */
-function RankCard({ row, total, vote, onVote, onDetail, open }) {
+/** 후보 한 곳: 왜 이 순위인지 → 반영한 조건 → 절충한 점. 긴 글 대신 항목으로 나눠 보여 준다.
+ *  거부한 후보에는 카드 바로 아래에 이유를 적는 칸이 붙는다 */
+function RankCard({ row, total, vote, onVote, onDetail, open, reason, onReason }) {
   const [show, setShow] = useState(open);
   const n = row.reflected.length + row.conceded.length;
   return html`
@@ -1024,7 +1025,12 @@ function RankCard({ row, total, vote, onVote, onDetail, open }) {
           <button class=${vote === true ? 'on' : ''} role="radio" aria-checked=${vote === true} onClick=${() => onVote(true)}>승인하기</button>
           <button class=${vote === false ? 'on' : ''} role="radio" aria-checked=${vote === false} onClick=${() => onVote(false)}>거부하기</button>
         </div>`}
-    </div>`;
+    </div>
+    ${onReason && vote === false && html`
+      <div class="whyno">
+        <label for=${`why-${row.cand.id}`}>${josa(row.cand.name, '을/를')} 거부한 이유 · 선택</label>
+        <input id=${`why-${row.cand.id}`} class="field" maxlength="200" placeholder="예) 예산을 너무 넘겨요" value=${reason || ''} onInput=${(e) => onReason(e.target.value)} />
+      </div>`}`;
 }
 
 /* ---------- 승인 / 거부 (HITL ②) ---------- */
@@ -1033,40 +1039,71 @@ function Review({ view, act, frame, onChat }) {
   const { cur } = view;
   const rv = cur.review;
   const [votes, setVotes] = useState(rv.myVotes || {});
-  const [reason, setReason] = useState(rv.myReason || '');
+  const [reasons, setReasons] = useState(rv.myReasons || {});  // 거부한 이유는 후보마다 따로 적는다
   const [detail, setDetail] = useState(null);
   const [edit, setEdit] = useState(!rv.myVotes);
   const [busy, setBusy] = useState(false);
   const all = rv.ranking.every((r) => typeof votes[r.cand.id] === 'boolean');
   const anyNo = rv.ranking.some((r) => votes[r.cand.id] === false);
-  const send = async () => { setBusy(true); if (await act('vote', { votes, reason })) setEdit(false); setBusy(false); };
+  // 승인으로 바꾼 후보에 적어 둔 이유는 보내지 않는다 (다시 거부로 바꾸면 쓰던 글이 그대로 있다)
+  const whyNo = Object.fromEntries(rv.ranking.map((r) => [r.cand.id, (reasons[r.cand.id] || '').trim()])
+    .filter(([id, text]) => votes[id] === false && text));
+  const send = async () => { setBusy(true); if (await act('vote', { votes, reasons: whyNo })) setEdit(false); setBusy(false); };
   const overlay = detail && html`<${DetailSheet} cand=${detail.cand} kicker=${`심판 추천 ${detail.rank}순위`} why=${detail.why} onClose=${() => setDetail(null)} />`;
   const canTalk = cur.debate?.canIntervene;
+  // 보내고 나면 긴 후보 목록 중간에 그대로 머물지 않도록, 화면을 바꾸고 맨 위부터 보여 준다
+  const body = useRef(null);
+  useEffect(() => { if (body.current) body.current.scrollTop = 0; }, [edit]);
+
+  if (!edit) {
+    const sent = rv.voted.length;
+    const mine = rv.myVotes || votes;
+    const why = rv.myReasons || whyNo;
+    // 서버가 예전 코드로 떠 있으면 people이 없다: 그때도 화면이 멈추지 않게 이름 목록으로 만든다
+    const people = rv.people || view.room.parts.map((p) => ({ name: p.name, me: p.me, voted: rv.voted.includes(p.name) }));
+    return html`
+      <${Frame} ...${frame} bodyRef=${body}
+        footer=${html`<div class="row"><button class="btn ghost" onClick=${() => setEdit(true)}>내 선택 바꾸기</button>
+          <button class="btn ghost" onClick=${onChat}>대화 보기</button></div>`}>
+        <div class="kicker">${cur.label} · 승인 / 거부를 보냈어요</div>
+        <h1>다른 참여자를${'\n'}기다리는 중 (${sent}/${rv.total})</h1>
+        <p class="sub">모두 보내면 바로 결과로 넘어가요. ${rv.total}명 중 ${rv.need}명 이상이 승인한 후보가 있으면 그곳으로 정해요.</p>
+        <div class="waitbar" role="progressbar" aria-valuemin="0" aria-valuemax=${rv.total} aria-valuenow=${sent}
+          aria-label=${`${rv.total}명 중 ${sent}명이 보냈어요`}><i style=${`width:${(sent / rv.total) * 100}%`}></i></div>
+        <div class="status" role="status"><div class="spin"></div>${rv.waiting.length ? `${rv.waiting.join(', ')}님의 선택을 기다리고 있어요.` : '결과를 정리하고 있어요.'}</div>
+        <div class="people">
+          ${people.map((p) => html`
+            <div class="p">
+              <span>${p.name}${p.me ? ' (나)' : ''}</span>
+              <span class=${`s${p.voted ? ' ok' : ''}`}>${p.voted ? '보냈어요' : '고르는 중'}</span>
+            </div>`)}
+        </div>
+        <div class="sec" style="margin-top:22px">내 선택</div>
+        <div class="card">
+          ${rv.ranking.map((row) => html`
+            <div class="rw" key=${row.cand.id}>
+              <span class="k">${row.rank}순위 · ${row.cand.name}${!mine[row.cand.id] && why[row.cand.id] && html`<small>이유: ${why[row.cand.id]}</small>`}</span>
+              <span class="v">${mine[row.cand.id] ? '승인' : '거부'}</span>
+            </div>`)}
+        </div>
+      <//>`;
+  }
+
   return html`
-    <${Frame} ...${frame} overlay=${overlay}
-      footer=${edit
-        ? html`<button class="btn" disabled=${!all || busy} onClick=${send}>${rv.myVotes ? '다시 보내기' : '승인 / 거부 보내기'}</button>
-            <button class="btn ghost" onClick=${onChat}>${canTalk ? '대화로 돌아가 대리인에게 말하기' : '대화 다시 보기'}</button>`
-        : html`<div class="row"><button class="btn ghost" onClick=${() => setEdit(true)}>내 선택 바꾸기</button>
-            <button class="btn ghost" onClick=${onChat}>대화 보기</button></div>`}>
+    <${Frame} ...${frame} overlay=${overlay} bodyRef=${body}
+      footer=${html`<button class="btn" disabled=${!all || busy} onClick=${send}>${rv.myVotes ? '다시 보내기' : '승인 / 거부 보내기'}</button>
+        <button class="btn ghost" onClick=${onChat}>${canTalk ? '대화로 돌아가 대리인에게 말하기' : '대화 다시 보기'}</button>`}>
       <div class="kicker">${cur.label} · 심판의 후보</div>
-      <h1>${edit ? `후보 ${rv.ranking.length}곳을 보고${'\n'}승인 또는 거부해 주세요` : `다른 참여자를${'\n'}기다리고 있어요`}</h1>
+      <h1>후보 ${rv.ranking.length}곳을 보고${'\n'}승인 또는 거부해 주세요</h1>
       <p class="sub">${rv.total}명 중 ${rv.need}명 이상이 승인한 후보가 있으면 그곳으로 정해요. 없으면 이유를 돌아보고 다시 계획해요.</p>
-      ${!edit && html`
-        <div class="card" style="margin-top:16px">
-          <div class="rw"><span class="k">보낸 사람</span><span class="v">${rv.voted.join(', ') || '없음'}</span></div>
-          <div class="rw"><span class="k">기다리는 사람</span><span class="v">${rv.waiting.join(', ') || '없음'}</span></div>
-        </div>`}
       <${JudgeExplanation} explanation=${rv.judge} />
       ${rv.ranking.map((row) => html`
         <${RankCard} key=${row.cand.id} row=${row} total=${rv.total} open=${row.rank === 1}
-          vote=${votes[row.cand.id]} onVote=${edit ? (v) => setVotes({ ...votes, [row.cand.id]: v }) : null}
+          vote=${votes[row.cand.id]} onVote=${(v) => setVotes({ ...votes, [row.cand.id]: v })}
+          reason=${reasons[row.cand.id]} onReason=${(text) => setReasons({ ...reasons, [row.cand.id]: text })}
           onDetail=${() => setDetail(row)} />`)}
-      ${edit && anyNo && html`
-        <label class="label" for="why-no">거부한 이유 · 선택</label>
-        <input id="why-no" class="field" maxlength="200" placeholder="예) 예산을 너무 넘겨요" value=${reason} onInput=${(e) => setReason(e.target.value)} />
-        <p class="note">다시 계획할 때 이 이유를 반영해요.</p>`}
-      ${canTalk && edit && html`<p class="note">조건을 잘못 알아들었거나 생각이 바뀌었다면, 대화로 돌아가 대리인에게 말해 주세요. 토론을 다시 열어요.</p>`}
+      ${anyNo && html`<p class="note">거부한 이유를 적으면 다시 계획할 때 반영해요.</p>`}
+      ${canTalk && html`<p class="note">조건을 잘못 알아들었거나 생각이 바뀌었다면, 대화로 돌아가 대리인에게 말해 주세요. 토론을 다시 열어요.</p>`}
     <//>`;
 }
 
