@@ -186,14 +186,14 @@ def reject_reasons(review, pid):
     return {ident: saved[ident] for ident in review["cands"] if saved.get(ident) and ballot.get(ident) is False}
 
 
-def tally(votes, cand_ids, total):
+def tally(votes, cand_ids, total, count=1):
     """G1 집계. 참여 인원의 50%를 초과해 승인한 후보만 통과한다 (정확히 50%는 통과하지 못한다).
 
-    votes: {pid: {후보 id: 승인 여부}}, cand_ids: 심판이 정한 순서
-    반환 {counts: {후보 id: 승인 수}, passed: [후보 id], winner: 후보 id 또는 None}
-    승인 수가 가장 많은 후보가 확정되고, 같으면 심판의 순위가 앞선 후보다.
+    votes: {pid: {후보 id: 승인 여부}}, cand_ids: 심판이 정한 순서, count: 확정할 곳의 수
+    반환 {counts: {후보 id: 승인 수}, passed: [후보 id], winners: [후보 id] (count곳까지), winner: 첫 곳 또는 None}
+    승인 수가 많은 후보부터 확정되고, 같으면 심판의 순위가 앞선 후보다.
     """
     counts = {ident: sum(1 for ballot in votes.values() if ballot.get(ident) is True) for ident in cand_ids}
     passed = [ident for ident in cand_ids if counts[ident] * 2 > total]
-    winner = max(passed, key=lambda ident: (counts[ident], -cand_ids.index(ident))) if passed else None
-    return {"counts": counts, "passed": passed, "winner": winner}
+    winners = sorted(passed, key=lambda ident: (-counts[ident], cand_ids.index(ident)))[:count]
+    return {"counts": counts, "passed": passed, "winners": winners, "winner": winners[0] if winners else None}

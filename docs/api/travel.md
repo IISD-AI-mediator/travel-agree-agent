@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `GET /api/status` | 방 만들기 화면이 키 준비 상태를 확인 | `{"ready", "ai", "aiText", "places", "placesText", "hotels", "hotelsText"}` |
 | `POST /api/rooms` | 방을 만든다 | `{"id": "…", "hostKey": "…"}` |
-| `GET /api/rooms/<id>` | 초대 링크를 연 사람이 방 정보를 확인 | `{"id", "title", "deadline", "origin", "trip", "closed", "people"}` |
+| `GET /api/rooms/<id>` | 초대 링크를 연 사람이 방 정보를 확인 | `{"id", "title", "deadline", "origin", "trip", "foodCount", "closed", "people"}` |
 | `POST /api/rooms/<id>/join` | 이름과 비밀번호로 입장 | `{"token": "…"}` |
 | `GET /api/rooms/<id>/state` | 참여자가 자기 화면 상태를 조회 | 화면 상태 객체 |
 | `POST /api/rooms/<id>/act` | 참여자의 모든 행동 | `{"ok": true, "data": …, "view": 화면 상태}` |
@@ -33,6 +33,9 @@ POST는 JSON 객체를 본문으로 보낸다. 본문 한도는 20,000바이트�
 | `origin` | 출발지, 20자까지. 기본 `서울` |
 | `deadline` | 목표 시간을 적은 글, 40자까지 (선택) |
 | `trip` | `{"checkIn": "YYYY-MM-DD", "nights": 1~14}`. 숙박 요금 키가 있는 서버에서는 필수 |
+| `foodCount` | 정할 음식점 수, 1~3. 기본 1. 범위를 벗어나면 400 `bad_food_count` |
+
+음식점 항목에서 심판은 `foodCount + 2`곳의 후보를 내고, 참여 인원의 절반을 넘게 승인받은 후보 가운데 승인이 많은 순서로 `foodCount`곳을 확정한다. 여행지와 숙소는 늘 한 곳을 정하고 후보는 3곳이다.
 
 AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `setup`을 돌려준다. `hostKey`는 방을 만든 브라우저가 보관했다가 입장할 때 보낸다. 서버에는 해시만 남는다.
 
@@ -54,20 +57,21 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 | --- | --- |
 | `stamp` | 방이 바뀔 때마다 커지는 수. 화면은 가진 것보다 작은 `stamp`의 응답을 버린다 |
 | `ai` | 쓰고 있는 AI 제공사 (`claude`, `openai`, `gemini`) |
-| `room` | `id`, `title`, `deadline`, `origin`, `trip`, `closed`, `stageIdx`, `parts[]`(`id`, `name`, `isHost`, `me`, `submitted`, `ready`) |
+| `room` | `id`, `title`, `deadline`, `origin`, `trip`, `foodCount`, `closed`, `stageIdx`, `parts[]`(`id`, `name`, `isHost`, `me`, `submitted`, `ready`) |
 | `me` | `id`, `name`, `isHost`, `persona`(`intensity`, `tone`, `style`, `set`) |
 | `cur` | 지금 항목. 아래 표 참고 |
 | `pending` | 결과를 아직 확인하지 않은 항목의 키 또는 `null` |
 | `failed` | 합의하지 못하고 끝났을 때 `stage`, `label`, `text`, `reason`, `lessons[]`. 아니면 `null` |
 | `finished` | 세 항목의 결과를 모두 확인했는지 |
 | `lastDebate` | 방금 끝난 토론의 기록 (결과를 확인하기 전까지). `cur.debate`와 같은 모양 |
-| `results` | 정해진 항목별 결과: `key`, `label`, `cand`, `approvals`, `total`, `attempt`, `unknown[]`, `ranking[]`, `judge`, `next` |
+| `results` | 정해진 항목별 결과: `key`, `label`, `cand`, `approvals`, `total`, `picks[]`(`cand`, `approvals`, `unknown[]`), `wanted`, `attempt`, `unknown[]`, `ranking[]`, `judge`, `next`. `picks`는 확정된 곳 전부(승인이 많은 순서)이고 `cand` · `approvals`는 그 첫 곳이다. `wanted`는 정하려던 수다 |
 
 `cur`의 필드
 
 | 필드 | 의미 |
 | --- | --- |
 | `key`, `label` | 항목 (`dest` 여행지, `stay` 숙소, `food` 음식점) |
+| `pickCount` | 이 항목에서 확정할 곳의 수. 음식점은 방의 `foodCount`, 나머지는 1 |
 | `phase` | `collect` → `research` → `debate` → `judge` → `review` → `advance` → `done`. 승인을 받지 못하면 `reflect`를 거쳐 `collect`로 돌아간다 |
 | `attempt`, `maxAttempts`, `lessons[]` | 몇 번째 시도인지, 시도 상한, 지난 시도에서 얻은 교훈 |
 | `dest`, `stay` | 앞에서 정해진 여행지와 숙소의 이름 |
@@ -78,7 +82,7 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 | `counts` | `total`, `submitted`, `cands` |
 | `research` | 내 대리인의 조사: `status`(`wait`, `run`, `done`), `log[]`, `cands[]`, `step`, `agents[]`(`name`, `me`, `status`, `found`) |
 | `debate` | 토론이 열린 뒤에 있다: `msgs[]`, `priv[]`, `typing`, `round`, `maxRounds`, `closing`, `picks[]`, `board[]`, `canIntervene`, `left`, `maxInterventions` |
-| `review` | `phase`가 `review`일 때 있다: `ranking[]`, `judge`, `myVotes`, `myReasons`(`{거부한 후보 id: 이유}`), `voted[]`, `waiting[]`, `people[]`(`name`, `me`, `voted`), `total`, `need` |
+| `review` | `phase`가 `review`일 때 있다: `ranking[]`, `judge`, `myVotes`, `myReasons`(`{거부한 후보 id: 이유}`), `voted[]`, `waiting[]`, `people[]`(`name`, `me`, `voted`), `total`, `need`, `pick`(이번에 확정할 곳의 수), `last`(마지막 시도인지) |
 
 `cur.error`가 있으면 흐름은 멈춰 있고, 아무 참여자나 `retry`를 보내면 저장된 단계부터 이어 간다.
 
@@ -86,7 +90,7 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 
 `debate.msgs[]`의 발언은 `id`, `who`, `kind`, `round`, `text`, `name`, `mine`을 담는다. `kind`는 `agent`(대리인), `coord`(진행자), `judge`(심판), `search`(대화 중 검색), `change`(조건 변경 안내), `persona`(대리인 설정 변경 안내)다. 발언에 따라 `card`(장소 카드), `re`(답하는 상대의 말 인용), `source`(검색 출처), `explanation`(심판의 설명)이 붙는다. `debate.typing`은 다음에 말할 쪽을 `who`, `kind`, `name`, `text`로 알린다. `debate.priv[]`는 내 끼어들기와 그 답(`after`, `mine`, `ok`, `reply`)이다.
 
-`ranking[]`의 후보는 `rank`, `cand`, `why`, `reflected[]`, `conceded[]`, `people[]`를 담고, 승인을 집계한 뒤에는 `approvals`가 붙는다. `people[]`는 사람별 만족도(`name`, `must`, `flex`, `score`, `broken`)다. `judge`는 심판의 설명(`summary`, `reasons[]`, `checks[]`)과 절충 방식 `method`, 맞교환 `deals[]`(`who`, `gives`, `gets`)다.
+`ranking[]`의 후보는 `rank`, `cand`, `why`, `reflected[]`, `conceded[]`, `people[]`, `alt`를 담고(`alt`가 참이면 심판이 제안한 곳 뒤에 붙인 대안이다), 승인을 집계한 뒤에는 `approvals`가 붙는다. `people[]`는 사람별 만족도(`name`, `must`, `flex`, `score`, `broken`)다. `judge`는 심판의 설명(`summary`, `reasons[]`, `checks[]`)과 절충 방식 `method`, 맞교환 `deals[]`(`who`, `gives`, `gets`)다.
 
 ## 행동
 
@@ -112,7 +116,7 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 | `ack` | `stage` | 그 항목의 결과를 확인했다 |
 | `retry` | – | 멈춘 흐름을 다시 시도한다 |
 
-입장을 마감했고 전원이 조건을 보내고 대리인 설정을 마치면 조사가 시작된다. 전원이 `vote`를 보내면 집계한다. 참여 인원의 절반을 넘게 승인한 후보가 있으면 그곳으로 정하고, 없으면 돌아본 뒤 같은 항목을 다시 계획한다.
+입장을 마감했고 전원이 조건을 보내고 대리인 설정을 마치면 조사가 시작된다. 전원이 `vote`를 보내면 집계한다. 참여 인원의 절반을 넘게 승인한 후보가 있으면 그곳으로 정하고, 없으면 돌아본 뒤 같은 항목을 다시 계획한다. 음식점을 여러 곳 정하는 방에서는 절반을 넘게 승인받은 후보가 그 수만큼 있어야 확정하고, 모자라면 다시 계획한다. 마지막(3번째) 시도에서는 승인받은 곳이 한 곳이라도 있으면 그곳까지만 확정한다.
 
 ## 오류
 
@@ -120,7 +124,7 @@ AI 키나 장소 데이터 키가 없는 서버는 방을 만들지 않고 503 `
 
 | HTTP 상태 | 코드 | 대표 원인 |
 | --- | --- | --- |
-| 400 | `bad_json`, `bad_title`, `bad_trip`, `bad_name`, `bad_password`, `bad_action`, `bad_key`, `bad_value`, `bad_cond`, `bad_persona`, `bad_vote`, `empty` | 잘못된 JSON, 입력 형식 오류, 알 수 없는 `type` |
+| 400 | `bad_json`, `bad_title`, `bad_trip`, `bad_food_count`, `bad_name`, `bad_password`, `bad_action`, `bad_key`, `bad_value`, `bad_cond`, `bad_persona`, `bad_vote`, `empty` | 잘못된 JSON, 입력 형식 오류, 알 수 없는 `type` |
 | 400 | `stage`, `submitted`, `preparing`, `phase`, `need_answer`, `need_level`, `not_ready`, `too_few`, `used`, `fighting`, `no_result` | 지금 할 수 없는 행동. `used`는 끼어들기 횟수를 다 썼을 때, `fighting`은 토론이 시작된 뒤 `persona`를 보냈을 때다 |
 | 401 | `auth` | 열쇠가 없거나 맞지 않음. 화면은 입장 화면으로 돌아간다 |
 | 403 | `wrong_password`, `closed`, `host_only`, `origin` | 비밀번호 불일치, 마감된 방, 방장만 할 수 있는 행동, 다른 출처의 요청 |

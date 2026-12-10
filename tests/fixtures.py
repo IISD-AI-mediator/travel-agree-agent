@@ -576,9 +576,10 @@ class Context:
         joined = self.store.join(room.id, data)
         return Live(joined["id"], lambda: part_of(self.store.read(room.id), joined["id"]))
 
-    def setup(self, people, trip=None, title="테스트 여행"):
-        """방을 만들고 참여자를 넣는다. 첫 사람이 방장"""
-        room, host_key = self.open({"title": title, "origin": "서울", "trip": trip})
+    def setup(self, people, trip=None, title="테스트 여행", food_count=None):
+        """방을 만들고 참여자를 넣는다. 첫 사람이 방장. food_count: 정할 음식점 수 (안 주면 1곳)"""
+        room, host_key = self.open({"title": title, "origin": "서울", "trip": trip,
+                                    **({"foodCount": food_count} if food_count is not None else {})})
         people = [{"name": person} if isinstance(person, str) else person for person in people]
         parts = [self.join(room, {"name": person["name"], "password": "1234",
                                   "hostKey": host_key if index == 0 else None})

@@ -11,7 +11,7 @@ from . import decisions
 from .domain import STAGES, STAGE_LABEL, fmt_day, grouped, half_up, plain_number, trip_text
 from .judge import METHODS
 from .presentation import display_names, explanation_view
-from .store import MAX_INTERVENTIONS, MAX_RETRIES, MAX_ROUNDS, conds_of, cur_key, leveled, step_of
+from .store import MAX_INTERVENTIONS, MAX_RETRIES, MAX_ROUNDS, conds_of, cur_key, leveled, pick_count, step_of
 
 SOURCE = {"hotels": "Google 호텔", "osm": "© OpenStreetMap", "web": "웹 검색"}
 
@@ -147,6 +147,7 @@ def ranking_view(room, sk, verdict, mine=(), counts=None):
     for cond in conds_of(room, sk):
         owners.setdefault(cond["vkey"], []).append(cond)
     rows = []
+    count = pick_count(room, sk)
     for index, row in enumerate(verdict["ranking"]):
         cand = room["cands"].get(row["id"])
         if not cand:
@@ -172,6 +173,7 @@ def ranking_view(room, sk, verdict, mine=(), counts=None):
                            "broken": [cond["label"] for cond in sat["broken"]]})
         rows.append({
             "rank": index + 1, "cand": cand_view(room, sk, row["id"], mine), "people": people,
+            "alt": index >= count,  # 심판이 제안한 곳(확정할 수만큼) 뒤에 붙인 대안인가
             "why": display_names(row["why"], room["parts"]),
             "reflected": [item for item in (cite(key) for key in row["reflected"]) if item],
             "conceded": [item for item in (cite(item["condition"], item["how"]) for item in row["conceded"]) if item],
@@ -201,9 +203,15 @@ def result_view(room, sk, me):
     index = STAGES.index(sk)
     mine = leveled(me["st"][sk]) if me else []
     verdict = result.get("judge")
+    # 확정된 곳들: 여행지와 숙소는 한 곳, 음식점은 방장이 정한 수까지 (승인이 많은 순서)
+    ids = result.get("candIds") or [result["candId"]]
+    picks = [{"cand": cand_view(room, sk, ident, mine), "approvals": result["counts"].get(ident, 0),
+              "unknown": list(dict.fromkeys(item["label"] for item in result["unknown"]
+                                            if item.get("candId", ids[0]) == ident))} for ident in ids]
     return {
-        "key": sk, "label": STAGE_LABEL[sk], "cand": cand_view(room, sk, result["candId"], mine),
-        "approvals": result["counts"].get(result["candId"], 0), "total": result["total"],
+        "key": sk, "label": STAGE_LABEL[sk], "cand": picks[0]["cand"],
+        "approvals": picks[0]["approvals"], "total": result["total"],
+        "picks": picks, "wanted": result.get("wanted", len(ids)),
         "attempt": result["attempt"] + 1,
         "unknown": list(dict.fromkeys(item["label"] for item in result["unknown"])),
         "ranking": ranking_view(room, sk, verdict, mine, result["counts"]),
@@ -232,7 +240,8 @@ def summary_view(room):
 
 def public_view(room):
     return {"id": room["id"], "title": room["title"], "deadline": room["deadline"], "origin": room["origin"],
-            "trip": trip_text(room["trip"]), "closed": room["closed"], "people": len(room["parts"])}
+            "trip": trip_text(room["trip"]), "foodCount": pick_count(room, "food"), "closed": room["closed"],
+            "people": len(room["parts"])}
 
 
 def typing_of(room, sk):
@@ -327,6 +336,8 @@ def review_view(room, me, sk):
         "people": [{"name": part["name"], "me": part["id"] == me["id"], "voted": part["id"] in review["votes"]}
                    for part in room["parts"]],
         "total": len(room["parts"]), "need": len(room["parts"]) // 2 + 1,
+        # pick: 이번에 확정할 곳의 수 (후보가 모자라면 후보 수까지). last: 마지막 시도라 승인받은 곳만이라도 확정하는가
+        "pick": min(pick_count(room, sk), len(review["cands"])), "last": stage["attempt"] + 1 >= MAX_RETRIES,
     }
 
 
@@ -349,6 +360,7 @@ def build_view(room, pid, provider):
 
     cur = {
         "key": sk, "label": STAGE_LABEL[sk], "phase": stage["phase"],
+        "pickCount": pick_count(room, sk),         # 이 항목에서 확정할 곳의 수 (음식점만 1~3곳, 나머지는 1곳)
         "attempt": min(stage["attempt"] + 1, MAX_RETRIES), "maxAttempts": MAX_RETRIES, "lessons": lessons,
         "dest": picked["dest"]["name"] if picked.get("dest") else None,
         "stay": picked["stay"]["name"] if picked.get("stay") else None,
@@ -384,7 +396,8 @@ def build_view(room, pid, provider):
         "ai": provider, "stamp": room["stamp"],  # stamp: 방이 바뀔 때마다 커진다. 화면은 더 오래된 응답을 버린다
         "room": {
             "id": room["id"], "title": room["title"], "deadline": room["deadline"], "origin": room["origin"],
-            "trip": trip_text(room["trip"]), "closed": room["closed"], "stageIdx": room["stageIdx"],
+            "trip": trip_text(room["trip"]), "foodCount": pick_count(room, "food"),
+            "closed": room["closed"], "stageIdx": room["stageIdx"],
             "parts": [{"id": part["id"], "name": part["name"], "isHost": part["isHost"], "me": part["id"] == pid,
                        "submitted": part["st"][sk]["submitted"], "ready": part["persona"]["set"]}
                       for part in room["parts"]],

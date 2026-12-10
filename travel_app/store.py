@@ -6,6 +6,8 @@
   planner → [HITL ① 조건 입력] → personal_agent × N (조사) → supervisor ⇄ personal_agent (토론)
           → judge → [HITL ② 승인 / 거부] → advance | reflect
 
+음식점만 방장이 정한 수(foodCount, 1~3곳)만큼 확정한다. 심판은 항목마다 확정할 곳 + 2곳의 후보를 낸다.
+토론은 음식점을 여러 곳 정할 때도 한 곳(가장 먼저 정할 곳)을 두고 하고, 나머지 자리는 심판이 채운다.
 State 이름과의 대응: stageIdx = item_index, stage.attempt = retry_count, debate.round = debate_round,
 part.st[항목].conds = conditions, stage.pool = pool, debate.msgs = debate_log, stage.judge = final_candidates,
 review.votes = votes, room.reflections = reflections, room.picked = confirmed.
@@ -28,7 +30,8 @@ from .hotels import add_days
 
 MAX_ROUNDS = 3         # 토론 라운드의 상한 (debate_round == max_rounds면 토론을 끝낸다)
 MAX_RETRIES = 3        # 한 항목을 시도하는 횟수의 상한 (retry_count == max_retries면 확정하지 않고 끝낸다)
-PICK_SIZE = 3          # 심판이 고르는 후보 수
+PICK_EXTRA = 2         # 심판은 확정할 곳보다 이만큼 많은 후보를 낸다 (한 곳을 정하면 3곳, 음식점 3곳을 정하면 5곳)
+MAX_FOOD_PICKS = 3     # 방장이 방을 만들 때 정하는 음식점 수의 상한
 DEST_COUNT = 8         # 여행지 후보 수
 PLACE_COUNT = 10       # 숙소 · 음식점 후보 수
 RESEARCH_PICKS = {"dest": 4, "stay": 5, "food": 5}  # 대리인 한 명이 조사해서 토론에 들고 오는 후보 수
@@ -67,11 +70,11 @@ def new_stage(key):
         "research": None,     # {status: 'run' | 'verify' | 'done'}
         "reverify": False,    # 토론 중 조건이 바뀌어 검증표에 빈칸이 생겼다
         "debate": None,       # 토론 기록과 진행 상태 (new_debate)
-        "judge": None,        # 심판의 판단: 후보 3곳과 근거
+        "judge": None,        # 심판의 판단: 후보(확정할 곳 + 2)와 근거
         "compromise": None,   # 심판이 요청한 절충 후보 검색
         "review": None,       # HITL ②: {cands, votes: {pid: {후보 id: bool}}, reasons: {pid: {거부한 후보 id: 글}}}
         "reflect": None,      # 다시 계획해야 하는 이유: {why: 'goal' | 'vote', ...}
-        "winner": None,       # 승인 집계로 정해진 후보 (advance가 확정한다)
+        "winners": [],        # 승인 집계로 정해진 후보들 (advance가 확정한다. 음식점만 여러 곳일 수 있다)
         "error": None, "result": None,
     }
 
@@ -127,6 +130,16 @@ def adults_of(room):
 
 def cur_key(room):
     return STAGES[room["stageIdx"]]
+
+
+def pick_count(room, sk):
+    """이 항목에서 확정할 곳의 수. 음식점만 방장이 방을 만들 때 정하고(1~3곳), 여행지와 숙소는 한 곳이다"""
+    return (room.get("foodCount") or 1) if sk == "food" else 1
+
+
+def shortlist_size(room, sk):
+    """심판이 내는 후보 수: 확정할 곳 + 2"""
+    return pick_count(room, sk) + PICK_EXTRA
 
 
 def part_by_token(room, value):
@@ -216,7 +229,7 @@ def reopen_debate(room, sk, pid, changes):
     stage = room["stages"][sk]
     debate = stage["debate"]
     stage["phase"] = "debate"
-    stage["judge"], stage["compromise"], stage["review"], stage["winner"] = None, None, None, None
+    stage["judge"], stage["compromise"], stage["review"], stage["winners"] = None, None, None, []
     debate["queue"], debate["closing"], debate["prev"] = [], False, None
     name = part_of(room, pid)["name"]
     if changes:
@@ -233,23 +246,28 @@ def reopen_debate(room, sk, pid, changes):
     room["next_at"] = 0
 
 
-def finish(room, sk, cand_id):
-    """advance: 확정 저장 · item_index + 1. 다음 항목의 질문은 정해진 곳에 맞춰 만든다."""
+def finish(room, sk, cand_ids):
+    """advance: 확정 저장 · item_index + 1. 다음 항목의 질문은 정해진 곳에 맞춰 만든다.
+
+    cand_ids: 확정할 후보들 (승인이 많은 순서). 여행지와 숙소는 한 곳, 음식점은 방장이 정한 수까지다.
+    """
     stage = room["stages"][sk]
     stage["phase"] = "done"
-    cand = room["cands"][cand_id]
+    cand_ids = list(cand_ids)
+    cand_id = cand_ids[0]
     conds = conds_of(room, sk)
-    review = stage["review"] or {"votes": {}, "cands": [cand_id]}
+    review = stage["review"] or {"votes": {}, "cands": cand_ids}
     counted = decisions.tally(review["votes"], review["cands"], len(room["parts"]))
     stage["result"] = {
-        "candId": cand_id, "attempt": stage["attempt"], "judge": stage["judge"],
+        "candId": cand_id, "candIds": cand_ids, "wanted": pick_count(room, sk),
+        "attempt": stage["attempt"], "judge": stage["judge"],
         "counts": counted["counts"], "total": len(room["parts"]),
         # 꼭 지켜요 조건 중 데이터로 확인하지 못한 것: 직접 확인하도록 알린다
-        "unknown": [{"pid": cond["pid"], "label": cond["label"]}
-                    for cond in decisions.must_unknowns(stage["matrix"], cand, conds)],
+        "unknown": [{"pid": cond["pid"], "label": cond["label"], "candId": ident} for ident in cand_ids
+                    for cond in decisions.must_unknowns(stage["matrix"], room["cands"][ident], conds)],
     }
     room["results"][sk] = stage["result"]
-    room["picked"][sk] = cand
+    room["picked"][sk] = room["cands"][cand_id]  # 음식점이 여러 곳이어도 뒤 항목이 없어 첫 곳만 둔다 (전부는 result.candIds)
     if sk == "dest":  # 숙소가 여행지 안인지 가릴 경계는 정해진 여행지의 것만 남긴다
         room["areas"] = {cand_id: room["areas"][cand_id]} if cand_id in room["areas"] else {}
     if room["stageIdx"] < len(STAGES) - 1:
@@ -399,11 +417,15 @@ class Store:
         when = parse_trip(data.get("trip"))
         if priced and not when:
             raise Problem("여행 날짜를 골라 주세요. 숙박 요금을 그 날짜로 조회해요.", code="bad_trip")
+        # 음식점은 몇 곳을 정할지 방장이 고른다. 심판은 그보다 2곳 많은 후보를 낸다
+        food_count = number(data["foodCount"]) if data.get("foodCount") is not None else 1
+        if type(food_count) is not int or not 1 <= food_count <= MAX_FOOD_PICKS:
+            raise Problem(f"음식점은 1곳부터 {MAX_FOOD_PICKS}곳까지 정할 수 있어요.", code="bad_food_count")
         host_key, now = token(), time.time()
         room = {
             "title": title, "deadline": str(data["deadline"])[:40] if data.get("deadline") else None,
             "origin": str(data.get("origin") or "").strip()[:20] or "서울",
-            "trip": when, "hostHash": digest(host_key), "hostId": None, "closed": False,
+            "trip": when, "foodCount": food_count, "hostHash": digest(host_key), "hostId": None, "closed": False,
             "parts": [], "stageIdx": 0, "stages": {"dest": new_stage("dest")}, "results": {}, "picked": {},
             "cands": {}, "areas": {}, "stayPriced": False, "createdAt": now,
             "reflections": [], "failed": None, "hold": None,

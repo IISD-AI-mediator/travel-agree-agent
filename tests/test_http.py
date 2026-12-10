@@ -24,8 +24,8 @@ class HttpTests(FlowCase, unittest.TestCase):
         room_id, host_key = created.get_json()["id"], created.get_json()["hostKey"]
         self.assertRegex(room_id, "^[A-Z2-9]{4}$")
         self.assertEqual(self.client.get(f"/api/rooms/{room_id.lower()}").get_json(), {
-            "id": room_id, "title": "가을 여행", "deadline": None, "origin": "서울", "trip": None, "closed": False,
-            "people": 0})
+            "id": room_id, "title": "가을 여행", "deadline": None, "origin": "서울", "trip": None, "foodCount": 1,
+            "closed": False, "people": 0})
         host = self.enter("가", room_id, hostKey=host_key)
         guest = self.enter("나", room_id)
         room = self.ctx.room(room_id)

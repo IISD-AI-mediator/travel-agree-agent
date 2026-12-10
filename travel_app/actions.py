@@ -16,8 +16,8 @@ from .hotels import HotelsError
 from .models import ModelError
 from .places import PlacesError
 from .prompts import stage_context
-from .store import (HOLD_COOLDOWN, HOLD_LIMIT, HOLD_SECONDS, MAX_INTERVENTIONS, change_limit, clamp, clean_style, cur_key, maybe_start,
-                    part_of, reopen_debate, say)
+from .store import (HOLD_COOLDOWN, HOLD_LIMIT, HOLD_SECONDS, MAX_INTERVENTIONS, MAX_RETRIES, change_limit, clamp, clean_style,
+                    cur_key, maybe_start, part_of, pick_count, reopen_debate, say)
 
 LIVE = ("debate", "judge", "review")  # 끼어들 수 있는 동안
 FIRM = ("꼭", "반드시", "무조건", "필수", "절대")
@@ -643,19 +643,35 @@ class Actions:
         if len(review["votes"]) < total:
             return
         # G1: 참여 인원의 절반을 넘게(초과) 승인한 후보가 있어야 한다. 사람이 누른 값으로만 잰다
-        counted = decisions.tally(review["votes"], review["cands"], total)
+        # 음식점을 여러 곳 정할 때는 그 수만큼 절반을 넘게 승인받아야 한다. 모자라면 다시 계획하고,
+        # 마지막 시도에서는 승인받은 곳만이라도 확정한다 (한두 곳이 모자라다고 여행 전체를 미합의로 끝내지 않는다)
+        need = min(pick_count(room, sk), len(review["cands"]))
+        counted = decisions.tally(review["votes"], review["cands"], total, need)
         review["counts"] = counted["counts"]
-        if counted["winner"]:
-            name = room["cands"][counted["winner"]]["name"]
-            current["winner"], current["phase"] = counted["winner"], "advance"
-            say(room, sk, {"who": "coord", "text": (
-                f'{total}명 중 {counted["counts"][counted["winner"]]}명이 승인해서 {josa(name, "으로/로")} 정했어요.')})
+        winners, passed = counted["winners"], len(counted["passed"])
+        last = current["attempt"] + 1 >= MAX_RETRIES
+        if len(winners) == need or (winners and last):
+            current["winners"], current["phase"] = winners, "advance"
+            if need == 1:
+                name = room["cands"][winners[0]]["name"]
+                text = f'{total}명 중 {counted["counts"][winners[0]]}명이 승인해서 {josa(name, "으로/로")} 정했어요.'
+            else:
+                names = ", ".join(room["cands"][ident]["name"] for ident in winners)
+                text = f'절반을 넘게 승인받은 {len(winners)}곳으로 정했어요: {names}.'
+                if len(winners) < need:
+                    text += f' {need}곳을 정하려 했지만 마지막 시도라 승인받은 곳까지만 정해요.'
+            say(room, sk, {"who": "coord", "text": text})
         else:
             best = max(counted["counts"].values(), default=0)
-            current["reflect"] = {"why": "vote", "detail": f"가장 많이 승인받은 후보도 {total}명 중 {best}명이었어요."}
+            if need == 1 or not passed:
+                current["reflect"] = {"why": "vote", "detail": f"가장 많이 승인받은 후보도 {total}명 중 {best}명이었어요."}
+                text = f"절반을 넘게 승인받은 후보가 없어요 (최다 {best}/{total}). 이유를 돌아보고 다시 계획할게요."
+            else:
+                current["reflect"] = {"why": "vote", "detail": (
+                    f"{need}곳을 정해야 하는데 절반을 넘게 승인받은 후보는 {passed}곳뿐이었어요.")}
+                text = f"{need}곳을 정해야 하는데 절반을 넘게 승인받은 후보가 {passed}곳뿐이에요. 이유를 돌아보고 다시 계획할게요."
             current["phase"] = "reflect"
-            say(room, sk, {"who": "coord", "text": (
-                f"절반을 넘게 승인받은 후보가 없어요 (최다 {best}/{total}). 이유를 돌아보고 다시 계획할게요.")})
+            say(room, sk, {"who": "coord", "text": text})
         room["next_at"] = 0
 
     # ---------- 단계 마무리 · 다시 시도 ----------

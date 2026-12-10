@@ -29,9 +29,9 @@ from .hotels import HotelsError
 from .judge import case_for, earlier_concessions, goal_check, grounded, second_thought, settle
 from .models import ModelError
 from .places import PlacesError, distance_km
-from .store import (DEST_COUNT, MAX_RETRIES, MAX_ROUNDS, PICK_SIZE, PLACE_COUNT, REGION_KM, RESEARCH_PICKS, STAY_POOL,
-                    adults_of, conds_by_pid, conds_of, cur_key, finish, give_up, leveled, new_debate, replan, say,
-                    step_of, wakeup)
+from .store import (DEST_COUNT, MAX_RETRIES, MAX_ROUNDS, PLACE_COUNT, REGION_KM, RESEARCH_PICKS, STAY_POOL,
+                    adults_of, conds_by_pid, conds_of, cur_key, finish, give_up, leveled, new_debate,
+                    pick_count, replan, say, shortlist_size, step_of, wakeup)
 from .view import cand_line
 
 log = logging.getLogger(__name__)
@@ -241,7 +241,7 @@ class Workflow:
                 stay = snapshot["picked"].get("stay") if sk == "food" else None
                 calls = self.agents.plan_search(stage=sk, dest=snapshot["picked"]["dest"]["name"],
                                                 stay=stay["name"] if stay else None, conds=conds)
-        elif tries == 1 and sk != "dest" and len(found) < PICK_SIZE:
+        elif tries == 1 and sk != "dest" and len(found) < shortlist_size(snapshot, sk):
             # 조건이 좁아 후보가 모자라면 같은 여행지에서 범용 검색을 한 번 더 한다
             dest = snapshot["picked"]["dest"]["name"]
             wide = f"{dest} {'숙박시설' if sk == 'stay' else '음식점'}"
@@ -489,8 +489,10 @@ class Workflow:
                 stage["debate"] = {**new_debate(), "round": 1, "turns": [first], "parties": list(pids),
                                    "left": (2 if self.rng else 1) * len(pids) - 1}
                 stage["phase"] = "debate"
+                count = pick_count(room, sk)
                 say(room, sk, {"who": "coord", "text": (
-                    f'{josa(STAGE_LABEL[sk], "을/를")} 정할게요. 대리인들이 조사한 후보는 {len(stage["pool"])}곳이에요. '
+                    (f'{josa(STAGE_LABEL[sk], "을/를")} 정할게요. ' if count == 1 else f'{STAGE_LABEL[sk]} {count}곳을 정할게요. ')
+                    + f'대리인들이 조사한 후보는 {len(stage["pool"])}곳이에요. '
                     + (f'지난번에 {", ".join(names[pid] for pid in owed)} 님이 더 많이 양보했으니 이번엔 먼저 들을게요. ' if owed else "")
                     + "대리인들이 서로 설득해 볼게요. 끼어들고 싶으면 아래에 적어 주세요.")})
                 room["next_at"] = now + self.fight_delay * 0.5
@@ -505,6 +507,9 @@ class Workflow:
             debate["issues"] = issues
             if decisions.agreed(picks, pids):
                 closing = f'모두 {josa(cands[picks[pids[0]]]["name"], "으로/로")} 의견이 모였어요.'
+                # 음식점을 여러 곳 정할 때도 토론은 한 곳을 두고 한다: 나머지 자리는 심판이 채운다
+                left = pick_count(room, sk) - 1
+                closing += f" 남은 {left}곳은 심판이 채울게요." if left else ""
             elif debate["round"] >= MAX_ROUNDS:
                 closing = "충분히 주고받았어요. 남은 쟁점은 심판에게 넘길게요."
             elif debate["prev"] is not None and debate["prev"] == picks:
@@ -585,6 +590,8 @@ class Workflow:
                                "wont_give_up": any(c["level"] == "must" for c in issue["conds"])})
         return {
             "stage": sk, "round": debate["round"], "max_rounds": MAX_ROUNDS,
+            # 이 항목에서 정할 곳의 수 (음식점만 여러 곳일 수 있다). 토론은 그중 가장 먼저 정할 한 곳을 두고 한다
+            "places_to_pick": pick_count(room, sk),
             "opening": not any(m["who"] == part["id"] for m in debate["msgs"]),
             "speaker": {"name": part["name"], "intensity": persona["intensity"], "tone": persona["tone"],
                         **({"style": persona["style"]} if persona["style"] else {})},
@@ -808,7 +815,7 @@ class Workflow:
                 additions.append(cand)
                 ids.add(cand["id"])
                 names.add(_same(cand["name"]))
-                if len(additions) == PICK_SIZE:
+                if len(additions) == shortlist_size(snapshot, sk):
                     break
             if additions:
                 matrix = self.verify_cells({**snapshot, "stages": {**snapshot["stages"], sk: {**stage, "matrix": {}}}},
@@ -897,7 +904,8 @@ class Workflow:
         sk = cur_key(snapshot)
 
         def apply(room):
-            finish(room, sk, room["stages"][sk]["winner"])
+            stage = room["stages"][sk]
+            finish(room, sk, stage.get("winners") or [stage["winner"]])  # winner: 이 기능 전에 저장된 방
         return apply
 
 

@@ -127,7 +127,7 @@ function Steps({ view }) {
         return html`
           <div class=${`st${i === idx ? ' on' : ''}${done ? ' done' : ''}`}>
             <span class="n">${i + 1}</span>
-            <span class="v">${done && r.cand ? r.cand.name : label}</span>
+            <span class="v">${done && r.cand ? (r.picks?.length > 1 ? `${r.cand.name} 외 ${r.picks.length - 1}곳` : r.cand.name) : label}</span>
           </div>`;
       })}
     </nav>`;
@@ -178,11 +178,11 @@ function ErrorCard({ error, act }) {
 
 function HelpSheet({ onClose }) {
   const steps = [
-    ['방을 만들고 링크를 공유해요', '여행 이름, 출발지, 여행 날짜를 정해 초대해요. 목표 시간은 선택이에요.'],
+    ['방을 만들고 링크를 공유해요', '여행 이름, 출발지, 여행 날짜, 음식점을 몇 곳 정할지 골라 초대해요. 목표 시간은 선택이에요.'],
     ['조건을 고르면서 중요도를 정해요', '여행지, 숙소, 음식점 순서로 하나씩 물어봐요. 답을 고르면서 꼭 지켜요 / 양보 가능해요를 함께 정해요.'],
     ['내 대리인이 조사해요', '대리인이 내 조건으로 실제 장소를 찾는 과정을 내 화면에서 볼 수 있어요.'],
     ['대리인들이 단체 대화방에서 토론해요', '한 명씩 짧게 말하고 서로의 말에 답해요. 끼어들고 싶으면 내 대리인에게 말해 주세요.'],
-    ['심판의 후보를 승인하거나 거부해요', '심판이 후보 3곳과 근거를 내요. 참여자의 절반을 넘게 승인한 곳으로 정해요.'],
+    ['심판의 후보를 승인하거나 거부해요', '심판이 정할 곳보다 2곳 많은 후보와 근거를 내요. 참여자의 절반을 넘게 승인한 곳으로 정해요.'],
   ];
   return html`
     <${Sheet} onClose=${onClose}>
@@ -197,6 +197,7 @@ function HelpSheet({ onClose }) {
 /* ---------- 01 방 만들기 ---------- */
 
 const MAX_NIGHTS = 14; // 서버가 받는 가장 긴 숙박
+const FOOD_COUNTS = [1, 2, 3]; // 방장이 정할 수 있는 음식점 수. 심판은 그보다 2곳 많은 후보를 낸다
 
 function DateSheet({ value, onApply, onClose, trip }) {
   const now = new Date();
@@ -276,13 +277,14 @@ function Create() {
   useEffect(() => { api('GET', '/api/status').then(setSetup).catch(() => {}); }, []);
   const [deadline, setDeadline] = useState(null);
   const [trip, setTrip] = useState(null);
+  const [foodCount, setFoodCount] = useState(1);
   const [sheet, setSheet] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const go = async () => {
     setBusy(true); setErr('');
     try {
-      const r = await api('POST', '/api/rooms', { title, origin, deadline: deadline?.text, trip: trip ? { checkIn: trip.checkIn, nights: trip.nights } : null });
+      const r = await api('POST', '/api/rooms', { title, origin, deadline: deadline?.text, foodCount, trip: trip ? { checkIn: trip.checkIn, nights: trip.nights } : null });
       session.set(r.id, { hostKey: r.hostKey });
       location.href = `/r/${r.id}`;
     } catch (e) { setErr(e.message); setBusy(false); }
@@ -307,7 +309,11 @@ function Create() {
         ? '이 서버는 숙박 요금 조회가 꺼져 있어요(SERPAPI_API_KEY 없음). 숙소 요금 조건은 “미확인”으로 남아요.'
         : '숙소 요금을 이 날짜 기준으로 실제 조회해요.'}</p>
       <span class="label">정할 것</span>
-      <div class="field fixed">여행지 → 숙소 → 음식점</div>
+      <div class="field fixed">여행지 → 숙소 → 음식점${foodCount > 1 ? ` ${foodCount}곳` : ''}</div>
+      <span class="label" id="food-count">음식점은 몇 곳을 정할까요?</span>
+      <div class="lv three" role="radiogroup" aria-labelledby="food-count">
+        ${FOOD_COUNTS.map((n) => html`<button class=${foodCount === n ? 'on' : ''} role="radio" aria-checked=${foodCount === n} onClick=${() => setFoodCount(n)}>${n}곳</button>`)}
+      </div>
       <span class="label">목표 시간 · 선택</span>
       <button class="field" onClick=${() => setSheet('date')}><span>${deadline ? deadline.text : '설정 안 함'}</span><span class="chev"></span></button>
       <p class="note">목표 시간 없이도 방을 만들 수 있어요.</p>
@@ -357,7 +363,7 @@ function Invite({ pub, onNext, toast }) {
         <${QR} text=${link} label="초대 링크 QR 코드" />
         <span class="cap">휴대폰 카메라로 찍으면 바로 들어올 수 있어요.</span>
       </button>
-      <p class="note">${[`${pub.origin} 출발`, pub.trip].filter(Boolean).join(' · ')}<br />${deadlineText(pub.deadline)}</p>
+      <p class="note">${[`${pub.origin} 출발`, pub.trip, pub.foodCount > 1 && `음식점 ${pub.foodCount}곳`].filter(Boolean).join(' · ')}<br />${deadlineText(pub.deadline)}</p>
     <//>`;
 }
 
@@ -382,7 +388,7 @@ function Join({ pub, hostKey, onJoined }) {
       overlay=${help && html`<${HelpSheet} onClose=${() => setHelp(false)} />`}
       footer=${html`<button class="btn" disabled=${!ready || busy} onClick=${go}>${wrong ? '다시 시도' : '들어가기'}</button>`}>
       <h1>${pub.title}</h1>
-      <p class="sub">${[`${pub.origin} 출발`, pub.trip, deadlineText(pub.deadline)].filter(Boolean).join(' · ')}</p>
+      <p class="sub">${[`${pub.origin} 출발`, pub.trip, pub.foodCount > 1 && `음식점 ${pub.foodCount}곳`, deadlineText(pub.deadline)].filter(Boolean).join(' · ')}</p>
       <div class="hr"></div>
       <label class="label" style="margin-top:0" for="nm">이름 또는 별명</label>
       <input id="nm" class="field" placeholder="예) 익명" maxlength="12" value=${name} onInput=${(e) => setName(e.target.value)} />
@@ -405,7 +411,7 @@ function MethodSelect({ view, onPick, frame }) {
   return html`
     <${Frame} ...${frame}>
       <h1>어떻게 의견을 남길까요?</h1>
-      <p class="sub">지금은 ${where}${cur.label}에 대한 의견만 받아요. 편한 방식을 직접 골라주세요.</p>
+      <p class="sub">지금은 ${where}${cur.label}에 대한 의견만 받아요.${cur.pickCount > 1 ? ` ${josa(cur.label, '은/는')} ${cur.pickCount}곳을 정해요.` : ''} 편한 방식을 직접 골라주세요.</p>
       <div style="margin-top:22px">
         <button class="opt" onClick=${() => onPick('quick')}>
           <b>간단 질문형</b><span>한 화면에서 선택지를 고르면서 중요도를 정해요.</span><span>짧게 의견을 남기고 싶을 때 좋아요.</span>
@@ -585,7 +591,7 @@ function CondForm({ view, frame, onBack, onSend }) {
       footer=${html`
         <div class="left"><span>${answered < qs.length ? `질문 ${qs.length}개 중 ${answered}개 답했어요` : unmarked ? '고른 답마다 꼭 지켜요 / 양보 가능해요를 골라 주세요' : '모두 골랐어요'}</span></div>
         <button class="btn" disabled=${!ready} onClick=${send}>조건 보내기</button>`}>
-      <div class="kicker">내 Agent · ${where}${cur.label}</div>
+      <div class="kicker">내 Agent · ${where}${cur.label}${cur.pickCount > 1 ? ` ${cur.pickCount}곳` : ''}</div>
       <h1>원하는 조건을 고르고${'\n'}얼마나 중요한지 알려주세요</h1>
       <p class="sub">답을 고르면 바로 아래에서 ‘꼭 지켜요’와 ‘양보 가능해요’를 정할 수 있어요.</p>
       ${cur.lessons.length > 0 && html`
@@ -1069,6 +1075,11 @@ function RankCard({ row, total, vote, onVote, onDetail, open, reason, onReason }
 
 /* ---------- 승인 / 거부 (HITL ②) ---------- */
 
+/** 확정 규칙 한 줄. 음식점을 여러 곳 정할 때(pick > 1)는 승인이 많은 순서로 그 수만큼 정한다 */
+const ruleText = (rv) => (rv.pick > 1
+  ? `${rv.total}명 중 ${rv.need}명 이상이 승인한 후보 가운데 승인이 많은 ${rv.pick}곳으로 정해요.`
+  : `${rv.total}명 중 ${rv.need}명 이상이 승인한 후보가 있으면 그곳으로 정해요.`);
+
 function Review({ view, act, frame, onChat }) {
   const { cur } = view;
   const rv = cur.review;
@@ -1085,6 +1096,7 @@ function Review({ view, act, frame, onChat }) {
   const send = async () => { setBusy(true); if (await act('vote', { votes, reasons: whyNo })) setEdit(false); setBusy(false); };
   const overlay = detail && html`<${DetailSheet} cand=${detail.cand} kicker=${`심판 추천 ${detail.rank}순위`} why=${detail.why} onClose=${() => setDetail(null)} />`;
   const canTalk = cur.debate?.canIntervene;
+  const many = rv.pick > 1;
   // 보내고 나면 긴 후보 목록 중간에 그대로 머물지 않도록, 화면을 바꾸고 맨 위부터 보여 준다
   const body = useRef(null);
   useEffect(() => { if (body.current) body.current.scrollTop = 0; }, [edit]);
@@ -1101,7 +1113,7 @@ function Review({ view, act, frame, onChat }) {
           <button class="btn ghost" onClick=${onChat}>대화 보기</button></div>`}>
         <div class="kicker">${cur.label} · 승인 / 거부를 보냈어요</div>
         <h1>다른 참여자를${'\n'}기다리는 중 (${sent}/${rv.total})</h1>
-        <p class="sub">모두 보내면 바로 결과로 넘어가요. ${rv.total}명 중 ${rv.need}명 이상이 승인한 후보가 있으면 그곳으로 정해요.</p>
+        <p class="sub">모두 보내면 바로 결과로 넘어가요. ${ruleText(rv)}</p>
         <div class="waitbar" role="progressbar" aria-valuemin="0" aria-valuemax=${rv.total} aria-valuenow=${sent}
           aria-label=${`${rv.total}명 중 ${sent}명이 보냈어요`}><i style=${`width:${(sent / rv.total) * 100}%`}></i></div>
         <div class="status" role="status"><div class="spin"></div>${rv.waiting.length ? `${rv.waiting.join(', ')}님의 선택을 기다리고 있어요.` : '결과를 정리하고 있어요.'}</div>
@@ -1127,11 +1139,14 @@ function Review({ view, act, frame, onChat }) {
     <${Frame} ...${frame} overlay=${overlay} bodyRef=${body}
       footer=${html`<button class="btn" disabled=${!all || busy} onClick=${send}>${rv.myVotes ? '다시 보내기' : '승인 / 거부 보내기'}</button>
         <button class="btn ghost" onClick=${onChat}>${canTalk ? '대화로 돌아가 대리인에게 말하기' : '대화 다시 보기'}</button>`}>
-      <div class="kicker">${cur.label} · 심판의 후보</div>
+      <div class="kicker">${cur.label}${many ? ` ${rv.pick}곳` : ''} · 심판의 후보</div>
       <h1>후보 ${rv.ranking.length}곳을 보고${'\n'}승인 또는 거부해 주세요</h1>
-      <p class="sub">${rv.total}명 중 ${rv.need}명 이상이 승인한 후보가 있으면 그곳으로 정해요. 없으면 이유를 돌아보고 다시 계획해요.</p>
+      <p class="sub">${ruleText(rv)} ${!many ? '없으면 이유를 돌아보고 다시 계획해요.'
+        : rv.last ? `마지막 시도라, ${rv.pick}곳이 안 되면 승인받은 곳까지만 정해요.` : `${rv.pick}곳이 안 되면 이유를 돌아보고 다시 계획해요.`}</p>
       <${JudgeExplanation} explanation=${rv.judge} />
-      ${rv.ranking.map((row) => html`
+      ${rv.ranking.map((row, i) => html`
+        ${many && i === 0 && html`<div class="sec" style="margin-top:22px">심판이 제안한 ${rv.pick}곳</div>`}
+        ${many && row.alt && !rv.ranking[i - 1]?.alt && html`<div class="sec" style="margin-top:22px">대안 · 제안한 곳이 승인받지 못하면</div>`}
         <${RankCard} key=${row.cand.id} row=${row} total=${rv.total} open=${row.rank === 1}
           vote=${votes[row.cand.id]} onVote=${(v) => setVotes({ ...votes, [row.cand.id]: v })}
           reason=${reasons[row.cand.id]} onReason=${(text) => setReasons({ ...reasons, [row.cand.id]: text })}
@@ -1148,20 +1163,28 @@ function Result({ view, act, frame }) {
   const [detail, setDetail] = useState(null);
   const nextLabel = r.next ? `${r.next} 정하기` : '여행 계획 보기';
   const overlay = detail && html`<${DetailSheet} cand=${detail.cand} kicker=${`심판 추천 ${detail.rank}순위`} why=${detail.why} onClose=${() => setDetail(null)} />`;
-  const mine = r.ranking.find((row) => row.cand.id === r.cand.id);
+  // 확정된 곳들: 여행지와 숙소는 한 곳, 음식점은 방장이 정한 수까지 (예전 서버의 응답에는 picks가 없다)
+  const picks = r.picks || [{ cand: r.cand, approvals: r.approvals }];
+  const many = picks.length > 1;
+  const rowOf = (cand) => r.ranking.find((row) => row.cand.id === cand.id);
+  const short = r.wanted > picks.length ? ` ${r.wanted}곳을 정하려 했지만 절반을 넘게 승인받은 곳은 ${picks.length}곳이었어요.` : '';
   return html`
     <${Frame} ...${frame} overlay=${overlay} footer=${html`<button class="btn" onClick=${() => act('ack', { stage: r.key })}>${nextLabel}</button>`}>
       <div class="kicker">${r.label} 확정${r.attempt > 1 ? ` · ${r.attempt}번째 시도` : ''}</div>
-      <h1>${r.cand.name}</h1>
-      <p class="sub">${r.total}명 중 ${r.approvals}명이 승인했어요.</p>
-      <div style="margin-top:14px"><${PlaceCard} card=${r.cand} onDetail=${() => setDetail({ cand: r.cand, rank: mine?.rank || 1, why: mine?.why })} /></div>
+      <h1>${many ? `${r.label} ${picks.length}곳을${'\n'}정했어요` : r.cand.name}</h1>
+      <p class="sub">${many ? `참여자 ${r.total}명의 절반을 넘게 승인받은 곳이에요.` : `${r.total}명 중 ${r.approvals}명이 승인했어요.`}${short}</p>
+      ${picks.map((p) => html`
+        <div style="margin-top:14px" key=${p.cand.id}>
+          ${many && html`<div class="sec" style="margin-bottom:6px">${p.cand.name} · ${r.total}명 중 ${p.approvals}명 승인</div>`}
+          <${PlaceCard} card=${p.cand} onDetail=${() => setDetail({ cand: p.cand, rank: rowOf(p.cand)?.rank || 1, why: rowOf(p.cand)?.why })} />
+        </div>`)}
       ${r.unknown.length > 0 && html`
         <div class="notice">${r.unknown.map((u) => `‘${u}’`).join(', ')} 조건은 검색 자료에서 확인하지 못했어요. 예약하기 전에 직접 확인해 주세요.</div>`}
-      <div class="sec" style="margin-top:22px">왜 이곳인가요</div>
+      <div class="sec" style="margin-top:22px">${many ? '왜 이 곳들인가요' : '왜 이곳인가요'}</div>
       <${JudgeExplanation} explanation=${r.judge} />
       <div class="sec" style="margin-top:22px">후보별 판단 근거</div>
       ${r.ranking.map((row) => html`
-        <${RankCard} key=${row.cand.id} row=${row} total=${r.total} open=${row.cand.id === r.cand.id} onDetail=${() => setDetail(row)} />`)}
+        <${RankCard} key=${row.cand.id} row=${row} total=${r.total} open=${picks.some((p) => p.cand.id === row.cand.id)} onDetail=${() => setDetail(row)} />`)}
       ${r.next && html`<div class="banner"><b>${josa(r.cand.name, '으로/로')} ${josa(r.next, '을/를')} 정해요</b><span>확정된 곳을 기준으로 다음 항목을 진행해요.</span></div>`}
     <//>`;
 }
@@ -1345,6 +1368,18 @@ function PlanBlocks({ results }) {
   return STAGES.map(([k, label], i) => {
     const r = results[k];
     if (!r) return null;
+    const picks = r.picks || [{ cand: r.cand, approvals: r.approvals }];
+    if (picks.length > 1) {
+      // 음식점 여러 곳: 곳마다 이름 · 정보 · 승인 수를 적고, 심판의 결론은 맨 아래에 한 번만 둔다
+      return html`
+        <section class="plan">
+          <div class="k"><i>${i + 1}</i>${label} ${picks.length}곳</div>
+          ${picks.map((p, n) => html`
+            <div class="nm" style=${n ? 'margin-top:14px' : ''}>${p.cand.name}</div><div class="sb">${p.cand.sub}</div>
+            <div class="sb">${r.total}명 중 ${p.approvals}명 승인</div>`)}
+          ${r.judge?.summary && html`<div class="sb" style="margin-top:10px">${r.judge.summary}</div>`}
+        </section>`;
+    }
     return html`
       <section class="plan">
         <div class="k"><i>${i + 1}</i>${label}</div>

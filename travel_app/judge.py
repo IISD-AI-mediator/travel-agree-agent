@@ -1,6 +1,7 @@
 """심판 에이전트(judge SubGraph)의 입력 구성, 판단 검증, Goal 점검.
 
-심판은 조율이 되는지 보고(evaluate), 필요하면 절충 후보를 찾게 하고(compromise), 후보 3곳과 근거를 낸다(select_top3).
+심판은 조율이 되는지 보고(evaluate), 필요하면 절충 후보를 찾게 하고(compromise), 후보와 근거를 낸다(select_top3).
+후보 수는 확정할 곳 + 2곳이다: 여행지와 숙소는 3곳, 음식점은 방장이 정한 수(1~3곳)에 따라 3~5곳.
 G1(승인 50% 초과)은 사람이 누른 승인 / 거부로만 잰다. 여기서는 G2(실재)와 G3(근거 인용)만 점검한다.
 """
 
@@ -8,7 +9,7 @@ from . import decisions
 from .models import ModelError
 from .places import for_ai
 from .presentation import explanation_text, validate_explanation
-from .store import MAX_RETRIES, PICK_SIZE, STAGES, conds_by_pid, conds_of, cur_key
+from .store import MAX_RETRIES, STAGES, conds_by_pid, conds_of, cur_key, pick_count, shortlist_size
 
 GROUNDED = ("osm", "hotels", "web")  # 후보가 나온 검색 도구
 
@@ -109,7 +110,9 @@ def case_for(room):
         "region": {"origin": room.get("origin"), "dest": (picked.get("dest") or {}).get("name"),
                    "stay": (picked.get("stay") or {}).get("name")},
         "compromise_search": compromise["status"] if compromise else None,
-        "ranked_ids": [c["id"] for c in ranked], "max_recommendations": min(PICK_SIZE, len(eligible)),
+        "ranked_ids": [c["id"] for c in ranked],
+        # places_to_pick: 이 항목에서 확정할 곳의 수. 후보는 그보다 2곳 많이 낸다 (앞의 places_to_pick곳이 제안, 나머지는 대안)
+        "places_to_pick": pick_count(room, sk), "max_recommendations": min(shortlist_size(room, sk), len(eligible)),
         "conditions": [{"owner": c["pid"], "label": c["label"], "level": c["level"], "type": c["type"],
                         "limit": c.get("limit")} for c in conds],
         "participants": [{"id": p["id"], "name": p["name"]} for p in room["parts"]],
@@ -164,7 +167,7 @@ def validate_verdict(out, case):
             queries.add(normalized)
     else:
         searches = []
-        # 후보가 3곳 이상이면 반드시 3곳을 고른다
+        # 후보가 충분하면 반드시 확정할 곳 + 2곳을 고른다
         if len(ids) != case["max_recommendations"] or not ids:
             reject()
 

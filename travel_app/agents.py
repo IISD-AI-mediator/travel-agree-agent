@@ -7,7 +7,7 @@
                      debate_turn        — 토론에서 짧은 말풍선으로 말한다 (필요하면 그 자리에서 검색한다)
                      parse_intervention — 토론 중 사용자의 말을 요청으로 옮긴다
  · 조건 검증         verify             — 후보 × 조건을 실제 데이터에 근거해 충족 · 위반 · 미확인으로 판정한다
- · judge             judge              — 후보 3곳과 근거를 낸다
+ · judge             judge              — 후보(확정할 곳 + 2곳)와 근거를 낸다
  · reflect           reflect            — 승인받지 못한 이유를 교훈 한 줄로 남긴다
 """
 
@@ -119,7 +119,7 @@ class Agents:
         self.verifier = build_verifier(model)
 
     def judge(self, case):
-        """심판: 후보 3곳과 근거, 또는 절충 후보 검색 요청"""
+        """심판: 후보(확정할 곳 + 2곳)와 근거, 또는 절충 후보 검색 요청"""
         from .judge import validate_verdict
 
         def valid(out):
@@ -136,7 +136,7 @@ class Agents:
                       "deals": arr(obj({"who": STR, "gives": STR, "gets": STR})),
                       "searches": arr(obj({"name": STR, "query": STR}))})
         out = self.model.generate(
-            "judge", system=prompts.judge_prompt(),
+            "judge", system=prompts.judge_prompt(case.get("places_to_pick", 1)),
             messages=[{"role": "user", "content": dumps(case)}], schema=schema,
             max_tokens=6000, timeout=90, payload=case, check=valid)
         return validate_verdict(out, case)
@@ -355,7 +355,7 @@ class Agents:
             return (said or (not turn.get("looked_up") and bool(_text(out.get("lookup"))))) and out.get("pick") in (*ids, "none")
 
         out = self.model.generate(
-            "debateTurn", system=prompts.debate_prompt(turn["stage"]),
+            "debateTurn", system=prompts.debate_prompt(turn["stage"], turn.get("places_to_pick", 1)),
             messages=[{"role": "user", "content": dumps(turn)}], schema=schema,
             max_tokens=3000, timeout=60, payload=turn, check=valid)
         return {"messages": bubbles(out.get("messages")),
