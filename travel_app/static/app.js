@@ -602,9 +602,15 @@ function useStickBottom(dep) {
 
 function Chat({ view, act, frame, onBack, onDone }) {
   const { cur } = view;
-  const [wait, setWait] = useState(false);
+  // 서버는 내 말을 Agent의 답과 함께 저장한다. 그때까지는 보낸 말을 화면에 먼저 보여 준다
+  const [sent, setSent] = useState(null);
+  const wait = !!sent;
+  const mine = sent && sent.at === cur.my.chat.length ? sent.text : null;
   const ref = useStickBottom(`${cur.my.chat.length}${wait}${cur.my.chatDone}`);
-  const send = async (text) => { setWait(true); try { return await act('chat', { stage: cur.key, text }); } finally { setWait(false); } };
+  const send = async (text) => {
+    setSent({ text, at: cur.my.chat.length });
+    try { return await act('chat', { stage: cur.key, text }); } finally { setSent(null); }
+  };
   return html`
     <${Frame} ...${frame} back=${onBack} bodyRef=${ref}
       footer=${html`<${Composer} placeholder="답변 입력" onSend=${send} retainOnFailure />`}>
@@ -612,6 +618,7 @@ function Chat({ view, act, frame, onBack, onDone }) {
       <div class="lock">이 대화는 나와 Agent만 볼 수 있어요.</div>
       <div class="chat">
         ${cur.my.chat.map((m) => html`<div class=${`bub${m.role === 'user' ? ' me' : ''}`}>${m.text}</div>`)}
+        ${mine && html`<div class="bub me">${mine}</div>`}
         ${wait && html`<div class="bub typing">•••</div>`}
         ${cur.my.chatDone && !wait && html`
           <div class="quick-row"><button class="btn sm" onClick=${onDone}>조건 정리하기</button></div>`}
