@@ -640,6 +640,41 @@ function useStickBottom(dep) {
   return ref;
 }
 
+/** 단체 대화방용: 맨 아래를 보고 있을 때만 새 말을 따라 내려간다.
+ *  위쪽을 읽는 중이면 자리를 지키고, 그 사이 새 말이 왔는지(last가 커졌는지) fresh로 알려 준다 */
+function useFollowBottom(dep, last) {
+  const ref = useRef(null);
+  const stick = useRef(true);
+  const latest = useRef(last);
+  const seen = useRef(last);      // 맨 아래에서 마지막으로 본 말
+  const [away, setAway] = useState(false);
+  latest.current = last;
+  const jump = () => {
+    stick.current = true; seen.current = latest.current; setAway(false);
+    const el = ref.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const onScroll = () => {
+      const at = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      stick.current = at;
+      if (at) seen.current = latest.current;
+      setAway(!at);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, []);
+  useEffect(() => {
+    if (!stick.current) return;
+    const el = ref.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    seen.current = last;
+  }, [dep]);
+  return { ref, fresh: away && last > seen.current, jump };
+}
+
 function Chat({ view, act, frame, onBack, onDone }) {
   const { cur } = view;
   // 서버는 내 말을 Agent의 답과 함께 저장한다. 그때까지는 보낸 말을 화면에 먼저 보여 준다
@@ -1263,7 +1298,8 @@ function Debate({ view, act, frame, f, phase, done, onConclude, onReview }) {
   const hold = useRef(null);
   const last = f.msgs.length ? f.msgs[f.msgs.length - 1].id : 0;
   const typing = !done && f.typing;
-  const ref = useStickBottom(`${last}:${f.priv.length}:${typing ? typing.who + typing.kind : ''}`);
+  // 위쪽을 읽고 있으면 새 말이 와도 화면을 끌어내리지 않고, 아래에 새 말 알림만 띄운다
+  const { ref, fresh, jump } = useFollowBottom(`${last}:${f.priv.length}:${typing ? typing.who + typing.kind : ''}`, last);
   const canHold = !done && f.canIntervene && (phase === 'debate' || phase === 'judge');
 
   // 쓰는 동안에는 대화를 멈춰 둔다: 다 쓰기 전에 토론이 끝나 버리지 않게 한다
@@ -1295,13 +1331,25 @@ function Debate({ view, act, frame, f, phase, done, onConclude, onReview }) {
 
   const error = !done && view.cur.error;
   const composer = html`<${Composer} placeholder=${f.canIntervene ? '내 대리인에게 말하기' : '이번 항목의 끼어들기를 모두 썼어요'} disabled=${!f.canIntervene}
-    onSend=${(text) => { stopHold(false); return act('intervene', { text }); }} onTyping=${onTyping} retainOnFailure
+    onSend=${(text) => { stopHold(false); jump(); return act('intervene', { text }); }} onTyping=${onTyping} retainOnFailure
     hint=${html`<div class="left"><span>${holding ? '쓰는 동안 대화를 잠시 멈춰 둘게요' : '조건을 고치거나 더하거나 빼 달라고, 이렇게 말해 달라고 할 수 있어요'}</span><b>남은 ${f.left}번</b></div>`} />`;
   let footer;
   if (done) footer = html`<button class="btn" onClick=${onConclude}>결과 보기</button>`;
   else if (error) footer = html`<${ErrorCard} error=${error} act=${act} />`;
   else if (phase === 'review') footer = html`<button class="btn" onClick=${onReview}>심판의 후보 보고 승인 / 거부하기</button>${composer}`;
   else footer = composer;
+
+  // 새 말 알림: 가장 최근 말을 한 줄로 보여 주고, 누르면 최신 대화로 내려간다
+  const newest = fresh && f.msgs[f.msgs.length - 1];
+  if (newest) {
+    const by = newest.kind === 'judge' ? '심판' : newest.who === 'coord' ? '진행자' : newest.mine ? '내 대리인' : `${newest.name}의 대리인`;
+    const said = newest.kind === 'judge' ? (newest.explanation?.summary || newest.text)
+      : newest.kind === 'search' ? `웹에서 찾아봤어요: ‘${newest.text}’` : newest.text;
+    footer = html`
+      <button class=${`newmsg${newest.mine ? ' me' : ''}`} aria-label="새 대화가 있어요. 최신 대화로 이동" onClick=${jump}>
+        <span class="av" aria-hidden="true">${(newest.name || by).slice(0, 1)}</span><b>${by}</b><span class="tx">${said}</span>
+      </button>${footer}`;
+  }
 
   const lastAgent = (i) => { const p = items[i - 1]?.m; return p && p.kind === 'agent' ? p.who : null; };
   return html`
