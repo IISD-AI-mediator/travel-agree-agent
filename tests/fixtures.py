@@ -8,6 +8,7 @@
   max:1박 요금:100000:원 → 숫자 한도
 끼어들기: "set:0:120000" "to_flex:1" "to_must:0" "drop:0" "add:want:수영장" "tone:2" "intensity:9" "style:사투리"
           "say:강릉을 밀어 줘" "say:검색:주차 요금" (세미콜론으로 여러 개. "검색:"으로 시작하는 부탁은 대리인이 웹 검색을 한다)
+토론 요약(recapDebate)은 대화방에 올라온 말을 그대로 옮겨 적는다.
 """
 
 import logging
@@ -462,6 +463,21 @@ class FakeModel:
                                      for item in vote["rejected"] if item["reason"]))
         return {"lesson": f'{p["attempt"]}번째 시도: {why.get(p["why"]["why"], "합의하지 못했어요")}.'
                           + (f' 거부 이유: {" / ".join(reasons[:2])}.' if reasons else "") + " 조건을 좁혀 다시 물어요."}
+
+    def recapDebate(self, p):
+        """가짜 기록 담당: 대화방에 올라온 말을 그대로 옮겨 적는다 (실제 서비스에서는 AI가 요약한다)"""
+        spoken = [m for m in p["transcript"] if m["kind"] == "agent"]
+        where = {"debating": "아직 토론 중이에요", "judging": "심판이 후보를 고르고 있어요",
+                 "voting": "심판의 후보에 승인 / 거부를 기다리고 있어요", "replanning": "승인받지 못해 다시 계획해요",
+                 "decided": f'{", ".join(p.get("decided") or [])}{josa((p.get("decided") or ["?"])[-1], "으로/로")[-1]} 정해졌어요'}
+        changes = [m["text"] for m in p["transcript"] if m["kind"] == "change"]
+        verdict = next((m["text"].split("\n")[0] for m in reversed(p["transcript"]) if m["kind"] == "judge"), None)
+        picks = {person["pick"] for person in p["participants"]}
+        return {"headline": f'{p["item"]} 토론은 말 {len(p["transcript"])}개가 오갔고, {where[p["status"]]}.',
+                "flow": [f'{m["speaker"]}: {m["text"]}' for m in spoken[:2]] + changes[-1:] + ([f"심판: {verdict}"] if verdict else []),
+                "stances": [{"who": person["id"], "text": f'{person["pick"] or "아직 정하지 못한 곳"}{josa(person["pick"] or "곳", "을/를")[-1]} 밀고 있어요'}
+                            for person in p["participants"] if any(m["speaker"].startswith(person["name"]) for m in spoken)],
+                "open": [] if len(picks) == 1 or p["status"] == "decided" else ["미는 곳이 아직 달라요"]}
 
     def parseIntervention(self, p):
         ops = []

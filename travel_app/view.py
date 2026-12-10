@@ -281,10 +281,14 @@ def typing_of(room, sk):
 
 
 def debate_view(room, me, sk):
-    """대리인들의 단체 대화방. 발언과 조건이 모든 참여자에게 그대로 보인다"""
+    """대리인들의 단체 대화방. 발언과 조건이 모든 참여자에게 그대로 보인다.
+
+    me가 None이면 구경하는 사람에게 보여 줄 대화방이다: 내 것 표시와 끼어들기가 없다
+    """
     stage = room["stages"][sk]
     debate = stage["debate"]
-    mine = me["st"][sk]
+    mine = me["st"][sk] if me else None
+    me_id = me["id"] if me else None
     names = {part["id"]: part["name"] for part in room["parts"]}
     msgs = []
     latest = judge_view(room, stage.get("judge"), sk)  # 지금 판단에는 절충 방식과 맞교환도 붙인다
@@ -292,32 +296,85 @@ def debate_view(room, me, sk):
         msgs.append({
             "id": m["id"], "who": m["who"], "kind": m["kind"], "round": m["round"],
             "text": display_names(m["text"], room["parts"]),
-            "name": None if m["who"] in ("coord", "judge") else names.get(m["who"]), "mine": m["who"] == me["id"],
+            "name": None if m["who"] in ("coord", "judge") else names.get(m["who"]), "mine": m["who"] == me_id,
             **({"card": card_view(room, m["card"])} if m.get("card") else {}),
-            **({"re": {"name": names.get(m["re"]["who"], "?"), "mine": m["re"]["who"] == me["id"], "text": m["re"]["text"]}}
+            **({"re": {"name": names.get(m["re"]["who"], "?"), "mine": m["re"]["who"] == me_id, "text": m["re"]["text"]}}
                if m.get("re") else {}),
             **({"source": m["source"]} if m.get("source") else {}),
             **({"explanation": (latest if latest and m["text"] == stage["judge"]["rationale"]
                                 else explanation_view(m["text"], room["parts"], m.get("explanation")))}
                if m["kind"] == "judge" else {}),
         })
-    left = MAX_INTERVENTIONS - mine["interventions"]
+    left = MAX_INTERVENTIONS - mine["interventions"] if mine else 0
     live = stage["phase"] in ("debate", "judge", "review")
     return {
+        # id: 어느 토론인가 (항목 · 몇 번째 시도). 구경 화면이 다른 토론으로 바뀌었는지를 이 이름으로 안다
+        "id": f'{sk}:{stage["attempt"] + 1}', "stage": sk,
         "msgs": msgs,
-        "priv": list(mine["priv"]),  # 내 끼어들기에 대한 답은 나에게만 보인다
+        "priv": list(mine["priv"]) if mine else [],  # 내 끼어들기에 대한 답은 나에게만 보인다
         "typing": typing_of(room, sk),
         "round": debate["round"], "maxRounds": MAX_ROUNDS, "closing": debate["closing"],
-        "picks": [{"name": part["name"], "me": part["id"] == me["id"],
+        "picks": [{"name": part["name"], "me": part["id"] == me_id,
                    "cand": (room["cands"].get(debate["picks"].get(part["id"])) or {}).get("name")}
                   for part in room["parts"]],
-        "board": [{"name": part["name"], "me": part["id"] == me["id"], "intensity": part["persona"]["intensity"],
+        "board": [{"name": part["name"], "me": part["id"] == me_id, "intensity": part["persona"]["intensity"],
                    "tone": part["persona"]["tone"], "style": part["persona"]["style"] or "",
                    "conds": [{"label": cond["label"], "level": cond["level"]} for cond in leveled(part["st"][sk])]}
                   for part in room["parts"]],
         "canIntervene": live and left > 0 and not stage["error"] and not room.get("failed"),
         "left": max(0, left), "maxInterventions": MAX_INTERVENTIONS,
     }
+
+
+def recap_view(room, recap):
+    """토론 요약: 늦게 들어온 참여자가 따라잡을 때 본다. 토론 기록처럼 모든 참여자에게 같은 내용이다.
+
+    upto: 몇 번째 말까지 요약했는가. 화면은 그 뒤에 올라온 말이 있으면 요약을 새로 받을 수 있게 한다
+    """
+    names = {part["id"]: part["name"] for part in room["parts"]}
+
+    def shown(text):
+        return display_names(text, room["parts"])
+
+    return {"upto": recap["upto"], "headline": shown(recap["headline"]), "flow": [shown(scene) for scene in recap["flow"]],
+            "stances": [{"id": stance["who"], "name": names[stance["who"]], "text": shown(stance["text"])}
+                        for stance in recap["stances"] if stance["who"] in names],
+            "open": [shown(issue) for issue in recap["open"]]}
+
+
+def watch_view(room, sk=None):
+    """구경하는 사람(방에 들어오지 않은 사람)에게 보여 줄 상태. 열쇠 없이 방 코드만으로 읽는다.
+
+    대리인들의 토론과 정해진 결과처럼 참여자 모두가 보는 것만 담는다. 조건을 입력하는 1:1 대화, 대리인의 조사 기록,
+    끼어들기에 대한 답, 누가 무엇을 승인 / 거부했는지는 넣지 않는다. 구경하는 사람은 아무것도 바꿀 수 없다.
+    sk: 대화를 볼 항목. 안 주거나 아직 차례가 오지 않은 항목이면 지금 항목, 지금 항목에 토론이 없으면 가장 최근에 토론한 항목이다.
+    대화 기록은 고른 항목 하나만 싣는다 (showing).
+    """
+    held = [key for key in STAGES if (room["stages"].get(key) or {}).get("debate")]
+    if sk not in room["stages"]:
+        sk = cur_key(room) if cur_key(room) in held or not held else held[-1]
+    stages = []
+    for key in STAGES:
+        stage = room["stages"].get(key)
+        if not stage:  # 아직 차례가 오지 않은 항목
+            stages.append({"key": key, "label": STAGE_LABEL[key], "phase": None})
+            continue
+        result = room["results"].get(key)
+        ids = (result.get("candIds") or [result["candId"]]) if result else []
+        stages.append({
+            "key": key, "label": STAGE_LABEL[key], "phase": stage["phase"],
+            "attempt": min(stage["attempt"] + 1, MAX_RETRIES), "stopped": bool(stage["error"]),
+            "submitted": sum(1 for part in room["parts"] if part["st"][key]["submitted"]),
+            "voted": len(stage["review"]["votes"]) if stage["review"] else 0,
+            "hasDebate": key in held,
+            "debate": debate_view(room, None, key) if key == sk and key in held else None,
+            "result": {"total": result["total"],
+                       "picks": [{"name": room["cands"][ident]["name"], "approvals": result["counts"].get(ident, 0)}
+                                 for ident in ids if ident in room["cands"]]} if result else None,
+        })
+    return {"stamp": room["stamp"], "id": room["id"], "title": room["title"], "trip": trip_text(room["trip"]),
+            "people": len(room["parts"]), "closed": room["closed"], "showing": sk, "failed": failed_view(room),
+            "done": all(room["results"].get(key) for key in STAGES), "stages": stages}
 
 
 def review_view(room, me, sk):

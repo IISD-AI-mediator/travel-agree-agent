@@ -23,7 +23,7 @@ from .models import build_model
 from .places import Places
 from .runner import Runner
 from .store import Store, part_by_token
-from .view import build_view, public_view, summary_view
+from .view import build_view, public_view, summary_view, watch_view
 
 log = logging.getLogger(__name__)
 
@@ -132,6 +132,7 @@ def create_app(config=None, *, model=None, places=None, hotels=None, geo=None, f
     @app.get("/")
     @app.get("/r/<room_id>")
     @app.get("/s/<room_id>")
+    @app.get("/w/<room_id>")
     def index(room_id=None):
         if room_id and not re.fullmatch(r"[A-Za-z0-9]+", room_id):
             abort(404)
@@ -152,6 +153,16 @@ def create_app(config=None, *, model=None, places=None, hotels=None, geo=None, f
     @app.get("/api/rooms/<room_id>/summary")
     def summary(room_id):
         return jsonify(summary_view(store.read(room_id)))
+
+    @app.get("/api/rooms/<room_id>/watch")
+    def watch(room_id):
+        """구경하는 사람의 화면 상태: 방에 들어오지 않아도 토론과 결과를 본다. 열쇠가 필요 없고 아무것도 바꾸지 못한다"""
+        return jsonify(watch_view(store.read(room_id), request.args.get("stage")))
+
+    @app.post("/api/rooms/<room_id>/watch/recap")
+    def watch_recap(room_id):
+        """구경하는 사람도 토론 요약을 받는다. 같은 곳까지의 요약은 참여자와 함께 쓰므로 AI를 다시 부르지 않는다"""
+        return jsonify(ok=True, data=actions.recap(room_id, None, data()))
 
     @app.post("/api/rooms/<room_id>/join")
     def join(room_id):

@@ -10,11 +10,14 @@ const STAGES = [['dest', '여행지'], ['stay', '숙소'], ['food', '음식점']
 const path = location.pathname;
 const ROOM_ID = (path.match(/^\/r\/([A-Za-z0-9]+)/) || [])[1]?.toUpperCase();
 const SHARE_ID = (path.match(/^\/s\/([A-Za-z0-9]+)/) || [])[1]?.toUpperCase();
+const WATCH_ID = (path.match(/^\/w\/([A-Za-z0-9]+)/) || [])[1]?.toUpperCase(); // 구경: 방에 들어오지 않고 토론을 본다
 
 const session = {
   get: (id) => { try { return JSON.parse(sessionStorage.getItem(`trip:${id}`)) || {}; } catch { return {}; } },
   set: (id, v) => sessionStorage.setItem(`trip:${id}`, JSON.stringify({ ...session.get(id), ...v })),
 };
+
+const lastId = (debate) => (debate?.msgs.length ? debate.msgs[debate.msgs.length - 1].id : 0);
 
 async function api(method, url, body, token) {
   const res = await fetch(url, {
@@ -398,8 +401,14 @@ function Join({ pub, hostKey, onJoined }) {
       ${wrong && html`<p class="err">비밀번호가 맞지 않아요.</p><p class="note" style="margin-top:4px">같은 이름으로 입장할 때 설정한 비밀번호를 입력해 주세요.</p>`}
       ${err && !wrong && html`<p class="err">${err.message}</p>`}
       ${pub.closed
-        ? html`<p class="note">입장이 마감된 방이에요. 이미 들어왔던 이름과 비밀번호로만 다시 들어올 수 있어요.</p>`
-        : html`<div class="notice">대리인들의 토론에 나온 조건과 발언은 모든 참여자에게 보여요. 조건을 입력하는 대화는 나에게만 보여요.</div>`}
+        ? html`<p class="note">입장이 마감된 방이에요. 이미 들어왔던 이름과 비밀번호로만 다시 들어올 수 있어요.</p>
+          <div class="catchup inline">
+            <b>참여하지 않았어도 토론을 볼 수 있어요</b>
+            <p>대리인들의 토론을 처음부터 다시 보거나 요약으로 볼 수 있어요. 구경하는 사람은 의견을 낼 수 없어요.</p>
+            <div class="row"><a class="btn sm" href=${`/w/${pub.id}`}>토론 구경하기</a></div>
+          </div>`
+        : html`<div class="notice">대리인들의 토론에 나온 조건과 발언은 모든 참여자와, 이 방의 링크로 구경하는 사람에게 보여요. 조건을 입력하는 대화는 나에게만 보여요.</div>
+          <p class="note">의견을 내지 않고 보기만 하려면 <a class="link" style="font-size:13px" href=${`/w/${pub.id}`}>참여하지 않고 구경하기</a></p>`}
     <//>`;
 }
 
@@ -654,6 +663,8 @@ function useFollowBottom(dep, last) {
     const el = ref.current;
     if (el) el.scrollTop = el.scrollHeight;
   };
+  // 다시 보기를 시작할 때: id번째 말까지 본 것으로 치고 그 뒤로 올라오는 말을 따라 내려간다
+  const follow = (id) => { stick.current = true; seen.current = id; setAway(false); };
   useEffect(() => {
     const el = ref.current;
     if (!el) return undefined;
@@ -672,7 +683,7 @@ function useFollowBottom(dep, last) {
     if (el) el.scrollTop = el.scrollHeight;
     seen.current = last;
   }, [dep]);
-  return { ref, fresh: away && last > seen.current, jump };
+  return { ref, away, fresh: away && last > seen.current, jump, follow };
 }
 
 function Chat({ view, act, frame, onBack, onDone }) {
@@ -1193,18 +1204,25 @@ function Review({ view, act, frame, onChat }) {
 
 /* ---------- 결과: 확정된 곳과 그 근거 ---------- */
 
-function Result({ view, act, frame }) {
+function Result({ view, act, frame, toast, onChat }) {
   const r = view.results[view.pending];
   const [detail, setDetail] = useState(null);
+  const [recap, setRecap] = useState(false);
   const nextLabel = r.next ? `${r.next} 정하기` : '여행 계획 보기';
-  const overlay = detail && html`<${DetailSheet} cand=${detail.cand} kicker=${`심판 추천 ${detail.rank}순위`} why=${detail.why} onClose=${() => setDetail(null)} />`;
+  // 어떻게 이 결과에 이르렀는지: 방금 끝난 토론의 요약을 여기서도 볼 수 있다
+  const debate = view.lastDebate?.msgs.some((m) => m.kind === 'agent') ? view.lastDebate : null;
+  const overlay = recap ? html`<${RecapSheet} debate=${debate} act=${act} me=${view.me} room=${view.room} toast=${toast} onClose=${() => setRecap(false)}
+      onChat=${() => onChat(false)} onReplay=${() => onChat(true)} />`
+    : detail && html`<${DetailSheet} cand=${detail.cand} kicker=${`심판 추천 ${detail.rank}순위`} why=${detail.why} onClose=${() => setDetail(null)} />`;
   // 확정된 곳들: 여행지와 숙소는 한 곳, 음식점은 방장이 정한 수까지 (예전 서버의 응답에는 picks가 없다)
   const picks = r.picks || [{ cand: r.cand, approvals: r.approvals }];
   const many = picks.length > 1;
   const rowOf = (cand) => r.ranking.find((row) => row.cand.id === cand.id);
   const short = r.wanted > picks.length ? ` ${r.wanted}곳을 정하려 했지만 절반을 넘게 승인받은 곳은 ${picks.length}곳이었어요.` : '';
   return html`
-    <${Frame} ...${frame} overlay=${overlay} footer=${html`<button class="btn" onClick=${() => act('ack', { stage: r.key })}>${nextLabel}</button>`}>
+    <${Frame} ...${frame} overlay=${overlay} footer=${html`<div class="row">
+      ${debate && html`<button class="btn ghost auto" onClick=${() => setRecap(true)}>토론 요약</button>`}
+      <button class="btn" onClick=${() => act('ack', { stage: r.key })}>${nextLabel}</button></div>`}>
       <div class="kicker">${r.label} 확정${r.attempt > 1 ? ` · ${r.attempt}번째 시도` : ''}</div>
       <h1>${many ? `${r.label} ${picks.length}곳을${'\n'}정했어요` : r.cand.name}</h1>
       <p class="sub">${many ? `참여자 ${r.total}명의 절반을 넘게 승인받은 곳이에요.` : `${r.total}명 중 ${r.approvals}명이 승인했어요.`}${short}</p>
@@ -1292,15 +1310,96 @@ function BoardSheet({ board, onClose }) {
     <//>`;
 }
 
-function Debate({ view, act, frame, f, phase, done, onConclude, onReview }) {
+/* ---------- 시간차 참여: 토론 요약 · 다시 보기 ---------- */
+
+/** 지금까지의 토론을 AI가 요약한 것. 열 때 서버에 묻는다 (마지막 말까지의 요약이 이미 있으면 서버가 그것을 준다) */
+/** onChat: 요약한 대화(채팅)로 간다. onReplay: 그 대화를 처음부터 다시 본다. 이미 대화 화면이면 onChat은 주지 않는다 */
+function RecapSheet({ debate, act, me, room, toast, title, onChat, onReplay, onClose }) {
+  const [state, setState] = useState({ busy: true });
+  // 요약 보내기: 늦게 들어올 사람에게 요약 글과, 토론을 처음부터 볼 수 있는 구경 링크를 함께 보낸다.
+  // 받는 사람은 '내 대리인'이 누구인지 모르므로 이름으로 적는다
+  const send = async (rc) => {
+    const label = (STAGES.find(([k]) => k === debate.stage) || [])[1] || '';
+    const text = [
+      `[${room.title}] ${label} 토론 요약`, rc.headline, '',
+      '이렇게 흘러왔어요', ...rc.flow.map((scene, i) => `${i + 1}. ${scene}`),
+      ...(rc.stances.length ? ['', '대리인들의 지금 입장', ...rc.stances.map((x) => `- ${x.name}의 대리인: ${x.text}`)] : []),
+      ...(rc.open.length ? ['', '아직 남은 쟁점', ...rc.open.map((issue) => `- ${issue}`)] : []),
+      '', '토론 처음부터 보기 (참여하지 않아도 볼 수 있어요)', `${location.origin}/w/${room.id}?stage=${debate.stage}&from=start`,
+    ].join('\n');
+    // 휴대폰에서는 공유 창(메신저 고르기)을 열고, 컴퓨터에서는 복사한다
+    if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+      try { await navigator.share({ text }); return; } catch (e) { if (e.name === 'AbortError') return; /* 공유 창을 못 열면 복사로 넘어간다 */ }
+    }
+    if (await copy(text, toast, true)) toast('요약과 링크를 복사했어요. 메신저에 붙여 넣어 보내 주세요');
+  };
+  const load = async () => {
+    setState({ busy: true });
+    const r = await act('recap', { stage: debate.stage });
+    if (!r) { setState({ failed: true }); return; }
+    setState({ recap: r.data });
+  };
+  useEffect(() => { load(); }, []);
+  const rc = state.recap;
+  const newer = rc ? lastId(debate) - rc.upto : 0; // 요약한 뒤에 올라온 말
+  return html`
+    <${Sheet} onClose=${onClose}>
+      <div class="sheet-h"><h2>${title || '지금까지의 토론 요약'}</h2><button class="x" aria-label="닫기" onClick=${onClose}></button></div>
+      <p class="sub">${rc ? '대화를 AI가 요약했어요. 대리인들이 실제로 한 말은 대화에서 볼 수 있어요.' : '대리인들이 나눈 대화를 AI가 요약해요.'}</p>
+      ${state.busy && html`<div class="status" role="status"><div class="spin"></div>대화를 읽고 요약하고 있어요.</div>`}
+      ${state.failed && html`
+        <div class="notice">요약을 만들지 못했어요. 잠시 뒤에 다시 시도해 주세요.</div>
+        <div class="actions"><button class="btn ghost" onClick=${load}>다시 시도</button></div>`}
+      ${rc && html`
+        <div class="recap">
+          <p class="recap-h">${rc.headline}</p>
+          <div class="sec">이렇게 흘러왔어요</div>
+          <ol>${rc.flow.map((scene, i) => html`<li key=${i}>${scene}</li>`)}</ol>
+          ${rc.stances.length > 0 && html`
+            <div class="sec">대리인들의 지금 입장</div>
+            ${rc.stances.map((s) => html`<div class="stance" key=${s.id}><b>${s.id === me.id ? '내 대리인' : `${s.name}의 대리인`}</b>${s.text}</div>`)}`}
+          ${rc.open.length > 0 && html`
+            <div class="sec">아직 남은 쟁점</div>
+            <ul>${rc.open.map((issue, i) => html`<li key=${i}>${issue}</li>`)}</ul>`}
+          ${newer > 0 && html`
+            <div class="notice col"><b>요약한 뒤에 새 대화가 올라왔어요.</b>
+              <button class="link" style="align-self:flex-start" onClick=${load}>요약 새로 받기</button></div>`}
+        </div>
+        ${(onChat || onReplay) && html`
+          <div class="actions">
+            ${onChat && html`<button class="btn ghost" onClick=${onChat}>대화 보기</button>`}
+            ${onReplay && html`<button class="btn ghost" onClick=${onReplay}>처음부터 다시 보기</button>`}
+          </div>`}
+        <div class="actions" style=${onChat || onReplay ? 'margin-top:8px' : ''}>
+          <button class="btn" onClick=${() => send(rc)}>요약 보내기</button>
+        </div>
+        <p class="note">늦게 들어올 사람에게 요약과, 토론을 처음부터 볼 수 있는 링크를 함께 보내요.</p>`}
+    <//>`;
+}
+
+/** 다시 보기에서 말 하나를 읽을 시간(ms): 글이 길수록 조금 더 둔다 */
+const readTime = (m) => Math.min(3400, 700 + (m.kind === 'judge' ? 2700 : m.text.length * 28 + (m.card ? 700 : 0)));
+
+/** watching: 구경하는 사람(방에 들어오지 않은 사람)의 화면이면 입력창 자리에 둘 안내. 그때는 끼어들기와 내 조사가 없다 */
+function Debate({ view, act, frame, f, phase, done, watching, toast, fromStart, onConclude, onReview }) {
   const [sheet, setSheet] = useState(null);
   const [holding, setHolding] = useState(false);
   const hold = useRef(null);
-  const last = f.msgs.length ? f.msgs[f.msgs.length - 1].id : 0;
-  const typing = !done && f.typing;
+  const total = f.msgs.length;
+  const last = lastId(f);
+  // 다시 보기: at번째 말까지만 보여 주고 하나씩 더한다. 실시간 대화를 따라잡으면 끝난다
+  // fromStart: 받은 링크로 들어왔으면 처음부터 다시 보기로 연다
+  const [replay, setReplay] = useState(() => (fromStart && f.msgs.length > 1 ? { at: 0, playing: true, fast: false, first: true } : null));
+  const shown = replay ? f.msgs.filter((m) => m.id <= replay.at) : f.msgs;
+  const shownLast = replay ? replay.at : last;
+  const typing = !replay && (!done || watching) && f.typing; // 구경하는 사람은 끝난 항목도 같은 화면으로 본다 (끝난 토론에는 입력 중이 없다)
   // 위쪽을 읽고 있으면 새 말이 와도 화면을 끌어내리지 않고, 아래에 새 말 알림만 띄운다
-  const { ref, fresh, jump } = useFollowBottom(`${last}:${f.priv.length}:${typing ? typing.who + typing.kind : ''}`, last);
+  const { ref, fresh, jump, follow } = useFollowBottom(`${shownLast}:${f.priv.length}:${typing ? typing.who + typing.kind : ''}`, shownLast);
   const canHold = !done && f.canIntervene && (phase === 'debate' || phase === 'judge');
+  // 다시 보기: 대리인이 한 번이라도 말한 토론이면 대화 맨 위에서 열 수 있다 (늦게 들어온 사람, 구경하는 사람)
+  const canReplay = f.msgs.some((m) => m.kind === 'agent');
+  // 토론 요약: 참여자는 결과 화면에서 본다. 대화방에는 두지 않는다. 구경하는 사람은 결과 화면이 없으므로 여기서 연다
+  const canRecap = canReplay && !!watching;
 
   // 쓰는 동안에는 대화를 멈춰 둔다: 다 쓰기 전에 토론이 끝나 버리지 않게 한다
   const stopHold = (tell) => {
@@ -1318,29 +1417,63 @@ function Debate({ view, act, frame, f, phase, done, onConclude, onReview }) {
   useEffect(() => () => stopHold(true), []);
   useEffect(() => { if (!canHold) stopHold(false); }, [canHold]);
 
+  const startReplay = (from) => {
+    stopHold(true); setSheet(null);
+    follow(from);
+    setReplay({ at: from, playing: true, fast: false, first: true });
+  };
+  const endReplay = () => { setReplay(null); jump(); };
+  // 다시 보기: 방금 올라온 말을 읽을 시간을 둔 뒤 다음 말을 올린다
+  useEffect(() => {
+    if (!replay) return undefined;
+    if (replay.at >= last) { setReplay(null); return undefined; } // 실시간 대화를 따라잡았다
+    if (!replay.playing) return undefined;
+    const now = f.msgs.find((m) => m.id === replay.at);
+    const next = f.msgs.find((m) => m.id > replay.at);
+    const handle = setTimeout(() => setReplay((r) => (r && r.at === replay.at ? { ...r, at: next.id, first: false } : r)),
+      replay.first || !now ? 400 : readTime(now) / (replay.fast ? 2.5 : 1));
+    return () => clearTimeout(handle);
+  }, [replay?.at, replay?.playing, replay?.fast]);
+
   // 나에게만 보이는 답(끼어들기)을 대화 흐름 사이에 끼워 넣는다
   const items = [];
   const privAt = (after) => f.priv.filter((p) => p.after === after).forEach((p) => items.push({ priv: p }));
   privAt(0);
-  for (const m of f.msgs) { items.push({ m }); privAt(m.id); }
-  f.priv.filter((p) => p.after > last).forEach((p) => items.push({ priv: p }));
+  for (const m of shown) { items.push({ m }); privAt(m.id); }
+  if (!replay) f.priv.filter((p) => p.after > last).forEach((p) => items.push({ priv: p }));
 
   const overlay = sheet === 'board' ? html`<${BoardSheet} board=${f.board} onClose=${() => setSheet(null)} />`
+    : sheet === 'recap' ? html`<${RecapSheet} debate=${f} act=${act} me=${view.me} room=${view.room} toast=${toast} onClose=${() => setSheet(null)} onReplay=${() => startReplay(0)} />`
     : sheet === 'research' ? html`<${ResearchSheet} research=${view.cur.research} onClose=${() => setSheet(null)} />`
     : sheet?.cand ? html`<${DetailSheet} cand=${sheet.cand} kicker="대화에 나온 후보" onClose=${() => setSheet(null)} />` : null;
 
-  const error = !done && view.cur.error;
+  const error = !done && !watching && view.cur.error;
   const composer = html`<${Composer} placeholder=${f.canIntervene ? '내 대리인에게 말하기' : '이번 항목의 끼어들기를 모두 썼어요'} disabled=${!f.canIntervene}
     onSend=${(text) => { stopHold(false); jump(); return act('intervene', { text }); }} onTyping=${onTyping} retainOnFailure
     hint=${html`<div class="left"><span>${holding ? '쓰는 동안 대화를 잠시 멈춰 둘게요' : '조건을 고치거나 더하거나 빼 달라고, 이렇게 말해 달라고 할 수 있어요'}</span><b>남은 ${f.left}번</b></div>`} />`;
   let footer;
-  if (done) footer = html`<button class="btn" onClick=${onConclude}>결과 보기</button>`;
+  if (replay) {
+    // 다시 보는 동안에는 입력창 대신 재생 조작을 둔다. 끝까지 보거나 최신 대화로 넘어가면 입력창이 돌아온다
+    const at = shown.length;
+    footer = html`
+      <div class="replay" role="group" aria-label="토론 다시 보기">
+        <div class="left"><span>${replay.playing ? `다시 보는 중${replay.fast ? ' · 빠르게' : ''}` : '다시 보기를 멈췄어요'}</span><b>${at} / ${total}</b></div>
+        <div class="waitbar" role="progressbar" aria-valuemin="0" aria-valuemax=${total} aria-valuenow=${at}
+          aria-label=${`대화 ${total}개 중 ${at}개째`}><i style=${`width:${(at / total) * 100}%`}></i></div>
+        <div class="row">
+          <button class="btn sm ghost" onClick=${() => setReplay({ ...replay, playing: !replay.playing, first: true })}>${replay.playing ? '멈춤' : '이어 보기'}</button>
+          <button class="btn sm ghost" aria-pressed=${replay.fast} onClick=${() => setReplay({ ...replay, fast: !replay.fast })}>${replay.fast ? '보통 속도로' : '빠르게'}</button>
+          <button class="btn sm" onClick=${endReplay}>${done ? '끝까지 보기' : '최신 대화로'}</button>
+        </div>
+      </div>`;
+  } else if (watching) footer = html`${watching}${canRecap && (done || phase !== 'debate') && html`<button class="btn ghost" onClick=${() => setSheet('recap')}>토론 요약 보기</button>`}`;
+  else if (done) footer = html`<button class="btn" onClick=${onConclude}>결과 보기</button>`;
   else if (error) footer = html`<${ErrorCard} error=${error} act=${act} />`;
   else if (phase === 'review') footer = html`<button class="btn" onClick=${onReview}>심판의 후보 보고 승인 / 거부하기</button>${composer}`;
   else footer = composer;
 
   // 새 말 알림: 가장 최근 말을 한 줄로 보여 주고, 누르면 최신 대화로 내려간다
-  const newest = fresh && f.msgs[f.msgs.length - 1];
+  const newest = fresh && shown[shown.length - 1];
   if (newest) {
     const by = newest.kind === 'judge' ? '심판' : newest.who === 'coord' ? '진행자' : newest.mine ? '내 대리인' : `${newest.name}의 대리인`;
     const said = newest.kind === 'judge' ? (newest.explanation?.summary || newest.text)
@@ -1352,14 +1485,22 @@ function Debate({ view, act, frame, f, phase, done, onConclude, onReview }) {
   }
 
   const lastAgent = (i) => { const p = items[i - 1]?.m; return p && p.kind === 'agent' ? p.who : null; };
+  // 다시 보는 동안에는 그때의 라운드를 보여 준다
+  const round = replay ? (shown.length ? shown[shown.length - 1].round : 0) : f.round;
   return html`
     <${Frame} ...${frame} tight bodyRef=${ref} overlay=${overlay} footer=${footer}
-      right=${html`<span class="links">${!done && html`<button class="link" onClick=${() => setSheet('research')}>내 조사</button>`}<button class="link" onClick=${() => setSheet('board')}>모두의 조건</button></span>`}
+      right=${html`<span class="links">${canRecap && html`<button class="link" onClick=${() => setSheet('recap')}>토론 요약</button>`}${!done && !watching && html`<button class="link" onClick=${() => setSheet('research')}>내 조사</button>`}<button class="link" onClick=${() => setSheet('board')}>모두의 조건</button></span>`}
       bar=${html`<div class="pool" aria-label="대리인이 미는 후보">
-        <span class="rd">${f.round ? `${f.round} / ${f.maxRounds} 라운드` : '시작 전'}</span>
-        ${f.picks.map((p) => html`<span class=${p.cand ? '' : 'yet'}>${p.me ? '내 대리인' : p.name} → ${p.cand || '아직'}</span>`)}</div>`}>
+        <span class="rd">${round ? `${round} / ${f.maxRounds} 라운드` : '시작 전'}</span>
+        ${replay ? html`<span class="yet">다시 보는 중 · 지금 미는 후보는 다 보면 나와요</span>`
+          : f.picks.map((p) => html`<span class=${p.cand ? '' : 'yet'}>${p.me ? '내 대리인' : p.name} → ${p.cand || '아직'}</span>`)}</div>`}>
       <div class="fight" aria-live="polite">
         ${!f.msgs.length && html`<div class="status" style="margin:0;align-self:center"><div class="spin"></div>대리인들이 모이고 있어요.</div>`}
+        ${!replay && canReplay && html`
+          <div class="tools">
+            ${canRecap && html`<button class="link" onClick=${() => setSheet('recap')}>토론 요약 보기</button>`}
+            <button class="link" onClick=${() => startReplay(0)}>처음부터 다시 보기</button>
+          </div>`}
         ${items.map((it, i) => {
           if (it.priv) {
             return html`<div class="priv" key=${`p${it.priv.after}:${it.priv.mine}`}><div class="cap"><span class="lock" style="margin:0">나에게만 보여요</span></div><div class="q">나: ${it.priv.mine}</div><div class="a">내 대리인: ${it.priv.reply}</div></div>`;
@@ -1412,16 +1553,137 @@ function Failed({ view, frame }) {
 
 /* ---------- 마지막 화면: 여행 계획 요약 ---------- */
 
-function PlanBlocks({ results }) {
+/* ---------- 최종 계획 저장: 이미지 · PDF ---------- */
+
+/** 여행 계획 요약을 그림 한 장으로 그린다 (PNG).
+ * 화면을 찍는 것이 아니라 정해진 내용을 캔버스에 직접 쓴다: 다른 서비스의 사진과 지도는 캔버스에 담을 수 없어서 글만 넣는다 */
+async function planImage({ title, trip, people, results, link }) {
+  const W = 720; const PAD = 44; const IN = 26; const SCALE = 2;
+  const INK = '#1f1f1f'; const INK2 = '#4a4a4a'; const MUTE = '#767676'; const BORDER = '#d9d9d9';
+  const family = getComputedStyle(document.body).fontFamily;
+  const font = (weight, size) => `${weight} ${size}px ${family}`;
+  const blocks = STAGES.map(([k, label], i) => {
+    const r = results[k];
+    if (!r) return null;
+    const picks = r.picks || [{ cand: r.cand, approvals: r.approvals }];
+    return { n: i + 1, label: picks.length > 1 ? `${label} ${picks.length}곳` : label, total: r.total, summary: r.judge?.summary, picks };
+  }).filter(Boolean);
+  // 한글 웹 글꼴은 쓰는 글자만 나눠 받는다: 그리기 전에 이 그림에 나오는 글자를 받아 둔다
+  const all = [title, trip, link, ...blocks.flatMap((b) => [b.label, b.summary, ...b.picks.flatMap((p) => [p.cand.name, p.cand.sub])])].join(' ');
+  try { await Promise.all(['400', '700'].map((weight) => document.fonts.load(font(weight, 20), all))); } catch { /* 못 받으면 기기의 글꼴로 그린다 */ }
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const wrap = (text, max) => {
+    const lines = []; let line = '';
+    for (const word of String(text).split(/(\s+)/)) {
+      if (ctx.measureText(line + word).width <= max) { line += word; continue; }
+      if (line.trim()) lines.push(line.trimEnd());
+      let rest = word.trimStart();
+      while (ctx.measureText(rest).width > max) { // 띄어쓰기 없이 긴 말은 글자에서 끊는다
+        let n = rest.length;
+        while (n > 1 && ctx.measureText(rest.slice(0, n)).width > max) n -= 1;
+        lines.push(rest.slice(0, n)); rest = rest.slice(n);
+      }
+      line = rest;
+    }
+    if (line.trim()) lines.push(line.trimEnd());
+    return lines;
+  };
+  // 같은 순서로 두 번 돈다: 한 번은 높이를 재고, 한 번은 그린다
+  const lay = (draw) => {
+    let y = PAD;
+    const para = (text, x, max, weight, size, color, gap = 0) => {
+      if (!text) return;
+      ctx.font = font(weight, size); ctx.fillStyle = color; ctx.textBaseline = 'top';
+      y += gap;
+      for (const line of wrap(text, max)) { if (draw) ctx.fillText(line, x, y); y += Math.round(size * 1.45); }
+    };
+    para('여행 계획', PAD, W - PAD * 2, '700', 19, MUTE);
+    para(title, PAD, W - PAD * 2, '700', 40, INK, 8);
+    para([trip, `${people}명이 함께 정했어요`].filter(Boolean).join(' · '), PAD, W - PAD * 2, '400', 20, INK2, 8);
+    y += 14;
+    for (const b of blocks) {
+      y += 16;
+      const top = y; const x = PAD + IN; const max = W - (PAD + IN) * 2;
+      y += IN;
+      if (draw) {
+        ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(x + 13, y + 13, 13, 0, Math.PI * 2); ctx.fill();
+        ctx.font = font('700', 15); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(b.n), x + 13, y + 14); ctx.textAlign = 'left';
+        ctx.font = font('700', 18); ctx.fillStyle = MUTE; ctx.fillText(b.label, x + 36, y + 14);
+      }
+      y += 26;
+      b.picks.forEach((p, n) => {
+        para(p.cand.name, x, max, '700', 31, INK, n ? 18 : 10);
+        para(p.cand.sub, x, max, '400', 19, INK2, 2);
+        para(`${b.total}명 중 ${p.approvals}명 승인`, x, max, '400', 19, INK2, 2);
+      });
+      para(b.summary, x, max, '400', 19, INK2, 12);
+      y += IN;
+      if (draw) {
+        ctx.strokeStyle = BORDER; ctx.lineWidth = 1.5; ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(PAD, top, W - PAD * 2, y - top, 18); else ctx.rect(PAD, top, W - PAD * 2, y - top);
+        ctx.stroke();
+      }
+    }
+    para(link.replace(/^https?:\/\//, ''), PAD, W - PAD * 2, '400', 17, MUTE, 26);
+    return y + PAD;
+  };
+  const height = lay(false);
+  canvas.width = W * SCALE; canvas.height = height * SCALE;
+  ctx.scale(SCALE, SCALE);
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, height);
+  lay(true);
+  return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('no image'))), 'image/png'));
+}
+
+/** 여행 계획 요약 화면 아래의 저장 버튼. plan: { title, trip, people, results, link } */
+function SavePlan({ plan, toast }) {
+  const [busy, setBusy] = useState(false);
+  const fileName = `여행계획-${plan.title.trim().replace(/[\\/:*?"<>|\s]+/g, '_')}`;
+  const image = async () => {
+    setBusy(true);
+    try {
+      const blob = await planImage(plan);
+      const file = new File([blob], `${fileName}.png`, { type: 'image/png' });
+      // 휴대폰에서는 공유 창을 연다 (사진첩에 저장하거나 메신저로 보낸다). 컴퓨터에서는 파일로 내려받는다
+      if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+        try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = file.name; document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast('이미지를 저장했어요');
+    } catch { toast('이미지를 만들지 못했어요. PDF 저장을 써 주세요.'); } finally { setBusy(false); }
+  };
+  // PDF는 브라우저의 인쇄 창에서 'PDF로 저장'을 고른다. 인쇄할 때의 모양은 style.css의 @media print가 정한다
+  const pdf = () => {
+    const before = document.title;
+    document.title = fileName; // 저장할 파일 이름으로 쓰인다
+    window.addEventListener('afterprint', () => { document.title = before; }, { once: true });
+    toast('인쇄 창에서 ‘PDF로 저장’을 골라 주세요');
+    setTimeout(() => window.print(), 350);
+  };
+  return html`<div class="row">
+    <button class="btn ghost" disabled=${busy} onClick=${image}>이미지 저장</button>
+    <button class="btn ghost" onClick=${pdf}>PDF 저장</button>
+  </div>`;
+}
+
+/** onRecap(항목 키, 이름): 그 항목을 정한 토론의 요약을 연다 */
+function PlanBlocks({ results, onRecap }) {
   return STAGES.map(([k, label], i) => {
     const r = results[k];
     if (!r) return null;
+    const recap = onRecap && html`<button class="link no-print" style="margin-left:auto;font-size:13px" aria-label=${`${label} 토론 요약 보기`} onClick=${() => onRecap(k, label)}>토론 요약</button>`;
     const picks = r.picks || [{ cand: r.cand, approvals: r.approvals }];
     if (picks.length > 1) {
       // 음식점 여러 곳: 곳마다 이름 · 정보 · 승인 수를 적고, 심판의 결론은 맨 아래에 한 번만 둔다
       return html`
         <section class="plan">
-          <div class="k"><i>${i + 1}</i>${label} ${picks.length}곳</div>
+          <div class="k"><i>${i + 1}</i>${label} ${picks.length}곳${recap}</div>
           ${picks.map((p, n) => html`
             <div class="nm" style=${n ? 'margin-top:14px' : ''}>${p.cand.name}</div><div class="sb">${p.cand.sub}</div>
             <div class="sb">${r.total}명 중 ${p.approvals}명 승인</div>`)}
@@ -1430,46 +1692,174 @@ function PlanBlocks({ results }) {
     }
     return html`
       <section class="plan">
-        <div class="k"><i>${i + 1}</i>${label}</div>
+        <div class="k"><i>${i + 1}</i>${label}${recap}</div>
         <div class="nm">${r.cand.name}</div><div class="sb">${r.cand.sub}</div>
         <div class="sb">${r.total}명 중 ${r.approvals}명 승인${r.judge?.summary ? ` · ${r.judge.summary}` : ''}</div>
       </section>`;
   });
 }
 
-function Summary({ view, frame, toast }) {
+/** 여행 계획 요약에서 연 항목별 토론 요약. 대화는 구경 화면에서 본다 (그대로, 또는 처음부터 다시) */
+function PlanRecap({ open, act, me, room, toast, onClose }) {
+  return html`<${RecapSheet} key=${open.stage} debate=${{ stage: open.stage, msgs: [] }} title=${`${open.label} 토론 요약`} act=${act} me=${me} room=${room}
+    toast=${toast} onClose=${onClose} onChat=${() => { location.href = `/w/${room.id}?stage=${open.stage}`; }}
+    onReplay=${() => { location.href = `/w/${room.id}?stage=${open.stage}&from=start`; }} />`;
+}
+
+function Summary({ view, act, frame, toast }) {
   const link = `${location.origin}/s/${view.room.id}`;
+  const [recap, setRecap] = useState(null);
   return html`
-    <${Frame} ...${frame} steps=${null} footer=${html`<button class="btn" onClick=${() => copy(link, toast)}>공유 링크 복사</button>`}>
+    <${Frame} ...${frame} steps=${null} overlay=${recap && html`<${PlanRecap} open=${recap} act=${act} me=${view.me} room=${view.room} toast=${toast} onClose=${() => setRecap(null)} />`} footer=${html`
+      <${SavePlan} toast=${toast} plan=${{ title: view.room.title, trip: view.room.trip, people: view.room.parts.length, results: view.results, link }} />
+      <button class="btn" onClick=${() => copy(link, toast)}>공유 링크 복사</button>`}>
       <div class="kicker">여행 계획 요약</div>
       <h1>${view.room.title}</h1>
-      <p class="sub">${view.room.parts.length}명의 여행 의견을 조율했어요.</p>
-      <div style="margin-top:20px"><${PlanBlocks} results=${view.results} /></div>
+      <p class="sub">${view.room.trip ? `${view.room.trip} · ` : ''}${view.room.parts.length}명의 여행 의견을 조율했어요.</p>
+      <div style="margin-top:20px"><${PlanBlocks} results=${view.results} onRecap=${(stage, label) => setRecap({ stage, label })} /></div>
       <span class="label">공유 링크</span>
       <div class="field" style="font-size:14px;overflow:hidden;white-space:nowrap">${link.replace(/^https?:\/\//, '')}</div>
       <div class="qrbox">
         <${QR} text=${link} label="공유 링크 QR 코드" />
         <p>휴대폰 카메라로 찍으면 이 요약을 바로 볼 수 있어요.</p>
       </div>
-      <p class="note">링크를 받은 사람은 로그인 없이 이 요약을 볼 수 있어요.</p>
+      <p class="note no-print">링크를 받은 사람은 로그인 없이 이 요약을 볼 수 있어요.</p>
     <//>`;
 }
 
 function Share() {
   const [s, setS] = useState(null);
   const [err, setErr] = useState('');
+  const [toastMsg, setToastMsg] = useState('');
+  const timer = useRef(null);
+  const toast = (m) => { setToastMsg(m); clearTimeout(timer.current); timer.current = setTimeout(() => setToastMsg(''), 2600); };
+  const [recap, setRecap] = useState(null);
+  // 열쇠가 없으므로 구경하는 사람과 같은 요약 요청을 쓴다
+  const act = async (type, body) => {
+    try { return await api('POST', `/api/rooms/${SHARE_ID}/watch/recap`, body); } catch (e) { toast(e.message); return false; }
+  };
   useEffect(() => { api('GET', `/api/rooms/${SHARE_ID}/summary`).then(setS).catch((e) => setErr(e.message)); }, []);
   if (err) return html`<${Frame} title="여행 계획"><div class="center"><h1>여행 계획을${'\n'}찾을 수 없어요</h1><p class="sub">${err}</p></div><//>`;
   if (!s) return html`<${Frame} title="여행 계획"><div class="center"><div class="spin"></div></div><//>`;
   return html`
-    <${Frame} title="여행 계획" footer=${html`<a class="btn ghost" style="text-decoration:none;display:grid;place-items:center" href="/">나도 방 만들기</a>`}>
+    <${Frame} title="여행 계획" overlay=${recap && html`<${PlanRecap} open=${recap} act=${act} me=${{ id: 'watch' }} room=${{ id: s.id, title: s.title }} toast=${toast} onClose=${() => setRecap(null)} />`} footer=${html`
+      ${s.done && html`<${SavePlan} toast=${toast} plan=${{ title: s.title, trip: s.trip, people: s.people, results: s.results, link: `${location.origin}/s/${s.id}` }} />`}
+      <a class="btn ghost" style="text-decoration:none;display:grid;place-items:center" href="/">나도 방 만들기</a>`}>
       <div class="kicker">여행 계획 요약</div>
       <h1>${s.title}</h1>
       ${s.done
-        ? html`<p class="sub">${s.people}명의 대리인이 토론하고, 참여자들이 승인해서 정했어요.</p><div style="margin-top:20px"><${PlanBlocks} results=${s.results} /></div>`
+        ? html`<p class="sub">${s.trip ? `${s.trip} · ` : ''}${s.people}명의 대리인이 토론하고, 참여자들이 승인해서 정했어요.</p><div style="margin-top:20px"><${PlanBlocks} results=${s.results} onRecap=${(stage, label) => setRecap({ stage, label })} /></div>`
         : s.failed ? html`<p class="sub">${s.failed.text}</p>`
         : html`<p class="sub">아직 정하는 중이에요. 세 가지가 모두 정해지면 여기에서 볼 수 있어요.</p>`}
-    <//>`;
+      <p class="note no-print"><a class="link" style="font-size:13px" href=${`/w/${s.id}`}>대리인들의 토론 ${s.done || s.failed ? '다시 보기' : '구경하기'}</a></p>
+    <//>${toastMsg && html`<div class="toast" role="status">${toastMsg}</div>`}`;
+}
+
+/* ---------- 구경: 방에 들어오지 않은 사람이 토론을 본다 ---------- */
+
+/** 고른 항목이 지금 어디까지 왔는지 한 줄 */
+function watchNote(w, st) {
+  if (w.failed?.stage === st.key) return w.failed.text;
+  if (st.result) {
+    const names = st.result.picks.map((p) => p.name).join(', ');
+    return st.result.picks.length > 1 ? `${names}, ${st.result.picks.length}곳으로 정해졌어요.`
+      : `${josa(names, '으로/로')} 정해졌어요 · ${st.result.total}명 중 ${st.result.picks[0]?.approvals ?? 0}명 승인`;
+  }
+  if (st.stopped) return '잠시 멈춰 있어요. 참여자가 다시 시도하면 이어 가요.';
+  switch (st.phase) {
+    case null: case undefined: return '앞 항목이 정해지면 시작해요.';
+    case 'collect': return `참여자들이 조건을 내고 있어요 (${st.submitted}/${w.people}).${w.closed ? '' : ' 아직 입장을 받는 중이에요.'}`;
+    case 'research': return '대리인들이 후보를 조사하고 있어요. 곧 토론이 시작돼요.';
+    case 'debate': return '대리인들이 토론하고 있어요.';
+    case 'judge': return '심판이 후보를 고르고 있어요.';
+    case 'review': return `심판의 후보가 나왔어요. 참여자들의 승인 / 거부를 기다리고 있어요 (${st.voted}/${w.people}).`;
+    case 'reflect': return '승인받지 못해 이유를 돌아보고 있어요. 곧 다시 계획해요.';
+    default: return '결과를 정리하고 있어요.';
+  }
+}
+
+function Watch() {
+  const [w, setW] = useState(null);
+  const [gone, setGone] = useState('');
+  // 골라 본 항목. 고르지 않았으면 서버가 지금 볼 만한 항목을 정한다. 요약과 함께 받은 링크에는 항목(?stage=)이 적혀 있다
+  const asked = useRef(new URLSearchParams(location.search)).current;
+  const [pick, setPick] = useState(() => (STAGES.some(([k]) => k === asked.get('stage')) ? asked.get('stage') : null));
+  const [toastMsg, setToastMsg] = useState('');
+  const timer = useRef(null);
+  const toast = (m) => { setToastMsg(m); clearTimeout(timer.current); timer.current = setTimeout(() => setToastMsg(''), 2600); };
+
+  // 참여자 화면처럼 짧은 주기로 다시 읽는다. 구경하는 사람은 열쇠가 없고, 읽기만 한다
+  useEffect(() => {
+    let alive = true; let handle = 0; let reading = false;
+    const refresh = async () => {
+      if (!alive || reading) return;
+      reading = true; clearTimeout(handle);
+      try {
+        const next = await api('GET', `/api/rooms/${WATCH_ID}/watch${pick ? `?stage=${pick}` : ''}`);
+        if (alive) setW((prev) => (prev && prev.showing === next.showing && next.stamp < prev.stamp ? prev : next));
+      } catch (err) {
+        if (err.status === 404) { alive = false; setGone(err.message); }
+      } finally {
+        reading = false;
+        if (alive) handle = setTimeout(refresh, document.hidden ? 4500 : 1000);
+      }
+    };
+    const wake = () => { if (!document.hidden) refresh(); };
+    refresh();
+    document.addEventListener('visibilitychange', wake);
+    return () => { alive = false; clearTimeout(handle); document.removeEventListener('visibilitychange', wake); };
+  }, [pick]);
+
+  // 받은 링크의 '처음부터 보기'는 한 번만 한다: 다른 항목을 보고 돌아오거나 새로 고쳤을 때 또 처음부터 틀지 않는다
+  const fromStart = useRef(asked.get('from') === 'start');
+  const opened = !!w?.stages.find((x) => x.key === w.showing)?.debate;
+  useEffect(() => {
+    if (!opened || !fromStart.current) return;
+    fromStart.current = false;
+    history.replaceState(null, '', `/w/${WATCH_ID}?stage=${w.showing}`);
+  }, [opened]);
+
+  // 구경하는 사람이 서버에 보내는 것은 요약 요청뿐이다
+  const act = async (type, body) => {
+    try { return await api('POST', `/api/rooms/${WATCH_ID}/watch/recap`, body); } catch (e) { toast(e.message); return false; }
+  };
+
+  const Toast = toastMsg && html`<div class="toast" role="status">${toastMsg}</div>`;
+  if (gone) {
+    return html`<${Frame} title="토론 구경" footer=${html`<a class="btn" style="text-decoration:none;display:grid;place-items:center" href="/">새 방 만들기</a>`}>
+      <div class="center"><h1>방을 찾을 수 없어요</h1><p class="sub">${gone}</p></div><//>`;
+  }
+  if (!w) return html`<${Frame} title="토론 구경"><div class="center"><div class="spin"></div></div><//>`;
+
+  const st = w.stages.find((s) => s.key === w.showing);
+  const steps = html`
+    <nav class="steps" aria-label="볼 항목 고르기">
+      ${w.stages.map((s, i) => html`
+        <button class=${`st${s.key === w.showing ? ' on' : ''}${s.result ? ' done' : ''}`} disabled=${!s.phase}
+          aria-current=${s.key === w.showing ? 'true' : null} onClick=${() => setPick(s.key)}>
+          <span class="n">${i + 1}</span>
+          <span class="v">${s.result?.picks.length ? (s.result.picks.length > 1 ? `${s.result.picks[0].name} 외 ${s.result.picks.length - 1}곳` : s.result.picks[0].name) : s.label}</span>
+        </button>`)}
+    </nav>`;
+  const frame = { title: w.title, steps };
+  const bar = html`
+    <div class="watchbar"><span class="tag soft">구경 중</span><span>${watchNote(w, st)}</span></div>
+    ${w.done && html`<a class="btn ghost" style="text-decoration:none;display:grid;place-items:center" href=${`/s/${w.id}`}>여행 계획 요약 보기</a>`}`;
+
+  if (st.debate) {
+    // 참여자가 보는 대화방과 같은 화면이다. 내 것 표시와 입력창만 없다
+    return html`<${Debate} key=${st.debate.id} view=${{ room: { id: w.id, title: w.title }, me: { id: 'watch' }, cur: {} }} act=${act} frame=${frame} toast=${toast}
+      fromStart=${fromStart.current && asked.get('stage') === st.key}
+      f=${st.debate} phase=${st.phase} done=${!!st.result || !!w.failed} watching=${bar} />${Toast}`;
+  }
+  const waited = st.attempt > 1 ? ` · ${st.attempt}번째 시도` : '';
+  return html`
+    <${Frame} ...${frame} footer=${bar}>
+      <div class="kicker">${st.label}${waited} · 구경 중</div>
+      <h1>${w.failed ? `합의하지 못하고${'\n'}끝났어요` : `아직 토론이${'\n'}시작되지 않았어요`}</h1>
+      <p class="sub">${watchNote(w, st)}${w.failed ? '' : ' 토론이 시작되면 이 화면에 바로 올라와요.'}</p>
+      <p class="note">구경하는 사람에게는 대리인들의 토론과 정해진 결과만 보여요. 참여자가 조건을 입력하는 대화는 보이지 않아요.</p>
+    <//>${Toast}`;
 }
 
 /* ---------- 방 ---------- */
@@ -1560,12 +1950,14 @@ function Room() {
     screen = html`<${Failed} view=${view} frame=${frame} />`;
   } else if (view.pending && view.lastDebate && !ui[`seen:${view.pending}`]) {
     // 토론이 막 끝났다: 마지막 말까지 본 뒤 직접 결과 화면으로 넘어간다
-    screen = html`<${Debate} key=${view.pending} view=${view} act=${act} frame=${frame} f=${view.lastDebate} phase="done" done=${true}
-      onConclude=${() => setUi({ ...ui, [`seen:${view.pending}`]: true })} />`;
+    screen = html`<${Debate} key=${view.pending} view=${view} act=${act} frame=${frame} f=${view.lastDebate} phase="done" done=${true} toast=${toast} fromStart=${!!ui.fromStart}
+      onConclude=${() => setUi({ ...ui, [`seen:${view.pending}`]: true, fromStart: false })} />`;
   } else if (view.pending) {
-    screen = html`<${Result} key=${view.pending} view=${view} act=${act} frame=${frame} />`;
+    // onChat(처음부터): 결과를 보다가 방금 끝난 대화방으로 돌아간다. 처음부터면 다시 보기로 연다
+    screen = html`<${Result} key=${view.pending} view=${view} act=${act} frame=${frame} toast=${toast}
+      onChat=${(fromStart) => setUi({ ...ui, [`seen:${view.pending}`]: false, fromStart })} />`;
   } else if (view.finished) {
-    screen = html`<${Summary} view=${view} frame=${frame} toast=${toast} />`;
+    screen = html`<${Summary} view=${view} act=${act} frame=${frame} toast=${toast} />`;
   } else if (!cur.my.submitted) {
     screen = html`<${InputFlow} key=${`${cur.key}:${cur.attempt}`} view=${view} act=${act} frame=${frame} />`;
   } else if (cur.phase === 'collect' && (!me.persona.set || ui.persona)) {
@@ -1577,7 +1969,7 @@ function Room() {
   } else if (cur.phase === 'review' && cur.review && ui.review) {
     screen = html`<${Review} key=${`${cur.key}:${cur.attempt}`} view=${view} act=${act} frame=${frame} onChat=${() => setUi({ ...ui, review: false })} />`;
   } else {
-    screen = html`<${Debate} key=${`${cur.key}:${cur.attempt}`} view=${view} act=${act} frame=${frame} f=${cur.debate} phase=${cur.phase}
+    screen = html`<${Debate} key=${`${cur.key}:${cur.attempt}`} view=${view} act=${act} frame=${frame} f=${cur.debate} phase=${cur.phase} toast=${toast}
       onReview=${() => setUi({ ...ui, review: true })} />`;
   }
   return html`${screen}${Toast}`;
@@ -1585,6 +1977,7 @@ function Room() {
 
 function App() {
   if (SHARE_ID) return html`<${Share} />`;
+  if (WATCH_ID) return html`<${Watch} />`;
   if (ROOM_ID) return html`<${Room} />`;
   return html`<${Create} />`;
 }

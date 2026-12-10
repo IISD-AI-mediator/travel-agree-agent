@@ -9,6 +9,7 @@
  · 조건 검증         verify             — 후보 × 조건을 실제 데이터에 근거해 충족 · 위반 · 미확인으로 판정한다
  · judge             judge              — 후보(확정할 곳 + 2곳)와 근거를 낸다
  · reflect           reflect            — 승인받지 못한 이유를 교훈 한 줄로 남긴다
+ · 토론 요약         recap_debate       — 늦게 들어온 참여자가 따라잡도록 지금까지의 토론을 요약한다
 """
 
 import operator
@@ -48,6 +49,9 @@ LESSON_SCHEMA = obj({"lesson": STR})
 
 BUBBLE = 90       # 말풍선 하나의 길이 (두세 줄)
 MAX_BUBBLES = 3   # 한 차례에 보내는 말풍선 수
+RECAP_FLOW = 5    # 토론 요약에 싣는 장면의 수
+RECAP_OPEN = 3    # 토론 요약에 싣는 남은 쟁점의 수
+RECAP_LINE = 200  # 요약 한 줄을 저장하는 길이의 상한 (지시문은 더 짧게 쓰라고 한다. 여기서는 넘치는 것만 막는다)
 
 
 # 토론에서 한 차례의 말이 하는 일: 공격 · 설득 · 제안 · 양보 · 질문 · 버팀
@@ -60,6 +64,11 @@ class VerifyState(TypedDict, total=False):
 
 def _text(value):
     return str(value if value is not None else "").strip()
+
+
+def _line(value):
+    """한 줄로: 줄바꿈과 겹친 공백을 없앤다"""
+    return " ".join(value.split()) if isinstance(value, str) else ""
 
 
 def _unique(items):
@@ -149,6 +158,33 @@ class Agents:
             max_tokens=2000, timeout=45, payload=case,
             check=lambda o: isinstance(o.get("lesson"), str) and bool(o["lesson"].strip()))
         return " ".join(out["lesson"].split())[:200]
+
+    def recap_debate(self, case):
+        """토론 요약: 늦게 들어온 참여자가 지금까지의 토론을 처음부터 읽지 않고도 따라잡게 한다.
+
+        반환 {headline, flow: [장면], stances: [{who: 참여자 id, text}], open: [남은 쟁점]}
+        """
+        pids = [person["id"] for person in case["participants"]]
+        schema = obj({"headline": STR, "flow": arr(STR),
+                      "stances": arr(obj({"who": one_of(*pids), "text": STR})), "open": arr(STR)})
+
+        def valid(out):
+            return (bool(_line(out.get("headline"))) and isinstance(out.get("flow"), list)
+                    and any(_line(scene) for scene in out["flow"])
+                    and isinstance(out.get("stances"), list) and isinstance(out.get("open"), list))
+
+        out = self.model.generate(
+            "recapDebate", system=prompts.recap_prompt(case["stage"]),
+            messages=[{"role": "user", "content": dumps(case)}], schema=schema,
+            max_tokens=3000, timeout=60, payload=case, check=valid)
+        stances = {}
+        for stance in _items(out, "stances"):
+            if stance.get("who") in pids and _line(stance.get("text")):
+                stances.setdefault(stance["who"], _line(stance["text"])[:RECAP_LINE])
+        return {"headline": _line(out["headline"])[:RECAP_LINE],
+                "flow": [scene for scene in (_line(item)[:RECAP_LINE] for item in out["flow"]) if scene][:RECAP_FLOW],
+                "stances": [{"who": pid, "text": stances[pid]} for pid in pids if pid in stances],
+                "open": [issue for issue in (_line(item)[:RECAP_LINE] for item in out["open"]) if issue][:RECAP_OPEN]}
 
     # ---------- 질문 설계 Agent ----------
 

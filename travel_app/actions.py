@@ -10,17 +10,23 @@ import secrets
 import time
 
 from . import decisions
-from .domain import STAGES, Problem, is_number, josa, limit_label, number
+from .domain import STAGES, STAGE_LABEL, Problem, is_number, josa, limit_label, number
 from .geo import GeoError
 from .hotels import HotelsError
 from .models import ModelError
 from .places import PlacesError
+from .presentation import display_names
 from .prompts import stage_context
-from .store import (HOLD_COOLDOWN, HOLD_LIMIT, HOLD_SECONDS, MAX_INTERVENTIONS, MAX_RETRIES, change_limit, clamp, clean_style,
-                    cur_key, maybe_start, part_of, pick_count, reopen_debate, say)
+from .store import (HOLD_COOLDOWN, HOLD_LIMIT, HOLD_SECONDS, MAX_INTERVENTIONS, MAX_RETRIES, MAX_ROUNDS, change_limit, clamp,
+                    clean_style, cur_key, leveled, maybe_start, part_of, pick_count, reopen_debate, say)
+from .view import recap_view
 
 LIVE = ("debate", "judge", "review")  # 끼어들 수 있는 동안
 FIRM = ("꼭", "반드시", "무조건", "필수", "절대")
+# 토론 요약에 알려 주는 진행 상태 (prompts.recap_prompt의 status)
+RECAP_STATUS = {"debate": "debating", "judge": "judging", "review": "voting", "reflect": "replanning",
+                "advance": "decided", "done": "decided"}
+RECAP_MSGS = 150  # 요약에 넘기는 말의 수 (가장 최근 것부터)
 
 
 def outside(error):
@@ -45,6 +51,49 @@ def transaction(handler):
 def context(room, sk):
     picked = room["picked"]
     return stage_context(sk, room["origin"], (picked.get("dest") or {}).get("name"), (picked.get("stay") or {}).get("name"))
+
+
+def recap_status(stage):
+    return RECAP_STATUS.get(stage["phase"], "debating")
+
+
+def recap_case(room, sk):
+    """토론 요약 Agent에게 넘길 입력: 대화방에 올라온 말과 참여자들의 조건.
+
+    토론에서 모두에게 공개된 것만 넣는다. 끼어들기에 대한 답이나 조사 기록처럼 본인만 보는 것은 넣지 않는다:
+    요약은 참여자 모두가 함께 본다.
+    """
+    stage = room["stages"][sk]
+    debate = stage["debate"]
+    names = {part["id"]: part["name"] for part in room["parts"]}
+    cands = room["cands"]
+
+    def line(message):
+        who = message["who"]
+        row = {"n": message["id"], "round": message["round"], "kind": message["kind"],
+               "speaker": "진행자" if who == "coord" else "심판" if who == "judge" else f'{names.get(who, "?")}의 대리인',
+               "text": display_names(message["text"], room["parts"])}
+        if message.get("move"):
+            row["move"] = message["move"]
+        if message.get("card") in cands:
+            row["shows"] = cands[message["card"]]["name"]  # 말풍선에 붙인 장소 카드
+        if message.get("re"):
+            row["reply_to"] = names.get(message["re"]["who"])
+        return row
+
+    result = stage.get("result")
+    return {
+        "stage": sk, "item": STAGE_LABEL[sk], "places_to_pick": pick_count(room, sk), "status": recap_status(stage),
+        "round": debate["round"], "max_rounds": MAX_ROUNDS,
+        "participants": [{"id": part["id"], "name": part["name"],
+                          "conditions": [{"label": cond["label"], "level": "꼭 지켜요" if cond["level"] == "must" else "양보 가능해요"}
+                                         for cond in leveled(part["st"][sk])],
+                          "pick": (cands.get(debate["picks"].get(part["id"])) or {}).get("name")}
+                         for part in room["parts"]],
+        **({"decided": [cands[ident]["name"] for ident in result.get("candIds") or [result["candId"]] if ident in cands]}
+           if result else {}),
+        "transcript": [line(message) for message in debate["msgs"][-RECAP_MSGS:]],
+    }
 
 
 def input_stage(room, part, stage):
@@ -85,7 +134,7 @@ class Actions:
             "method": self.set_method, "answer": self.set_answer, "chat": self.chat, "more": self.more,
             "summarize": self.summarize, "resolveInput": self.resolve_input, "level": self.set_level, "submit": self.submit,
             "form": self.form, "persona": self.set_persona, "preview": self.preview,
-            "close": self.close, "intervene": self.intervene, "hold": self.hold, "vote": self.vote,
+            "close": self.close, "intervene": self.intervene, "hold": self.hold, "recap": self.recap, "vote": self.vote,
             "ack": self.ack, "retry": self.retry,
         }
 
@@ -616,6 +665,48 @@ class Actions:
                     current["error"] = None
             room["hold"] = None
         self.store.update(room_id, apply)
+
+    # ---------- 늦게 들어온 참여자: 지금까지의 토론 요약 ----------
+
+    def recap(self, room_id, pid, body):
+        """지금까지의 토론을 AI가 요약한다. 늦게 들어온 참여자가 처음부터 읽지 않고도 따라잡게 한다.
+
+        토론은 모든 참여자에게 보이는 기록이므로 요약도 함께 쓴다: 마지막 말까지의 요약이 이미 있으면 다시 만들지 않는다.
+        방의 흐름(실행기가 돌리는 노드)은 건드리지 않는다. 진행 중인 토론은 요약을 만드는 동안에도 계속된다.
+        pid가 None이면 구경하는 사람(방에 들어오지 않은 사람)의 요청이다. 같은 요약을 본다.
+        """
+        sk = body.get("stage")
+
+        def target(room):
+            if pid is not None:
+                part_of(room, pid)
+            stage = room["stages"].get(sk) if isinstance(sk, str) else None
+            debate = stage["debate"] if stage else None
+            if not debate or not any(message["kind"] == "agent" for message in debate["msgs"]):
+                raise Problem("아직 요약할 토론이 없어요.", code="no_debate")
+            return stage, debate
+
+        room = self.store.read(room_id)
+        stage, debate = target(room)
+        attempt, upto, status = stage["attempt"], debate["seq"], recap_status(stage)
+        saved = debate.get("recap")
+        if saved and saved["upto"] == upto and saved["status"] == status:
+            return recap_view(room, saved)
+        try:
+            summary = self.agents.recap_debate(recap_case(room, sk))
+        except Exception as error:
+            raise outside(error) from None
+        recap = {"upto": upto, "status": status, **summary}
+
+        def write(room):
+            stage, debate = target(room)
+            if stage["attempt"] != attempt or debate["seq"] < upto:
+                raise Problem("그 사이 토론이 새로 시작됐어요. 다시 시도해 주세요.", 409, "input_changed")
+            latest = debate.get("recap")
+            if not latest or latest["upto"] <= upto:  # 그 사이 더 뒤까지 요약한 것이 있으면 그것을 남긴다
+                debate["recap"] = recap
+        self.store.update(room_id, write)
+        return recap_view(room, recap)
 
     # ---------- HITL ②: 후보마다 승인 / 거부 ----------
 

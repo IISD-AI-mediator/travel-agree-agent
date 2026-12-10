@@ -204,7 +204,10 @@ input.field:focus { outline: none; border-color: var(--ink); }
 .sheet { width: 100%; max-height: 86%; overflow-y: auto; background: #fff; border-radius: 24px 24px 0 0; padding: 26px var(--pad) calc(18px + env(safe-area-inset-bottom)); animation: up .2s ease-out; }
 .scrim.mid .sheet { border-radius: 16px; padding: 22px 20px 18px; animation: fade .16s ease-out; }
 .sheet h2, .sheetlike h2 { font-size: 22px; line-height: 1.35; font-weight: 700; letter-spacing: -0.02em; }
-.sheet-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+/* 제목과 닫기는 창 위쪽에 붙여 두고 내용만 스크롤한다. 붙는 자리는 창의 안쪽 여백 아래가 기준이라, 여백만큼 끌어올려(top · margin) 스크롤한 내용이 제목 위로 비치지 않게 한다 */
+.sheet-h { display: flex; justify-content: space-between; align-items: center; gap: 12px; position: sticky; top: -26px; z-index: 2; background: #fff;
+  margin: -26px calc(-1 * var(--pad)) 4px; padding: 26px var(--pad) 10px; border-radius: 24px 24px 0 0; }
+.scrim.mid .sheet-h { top: -22px; margin: -22px -20px 4px; padding: 22px 20px 10px; border-radius: 16px 16px 0 0; }
 .x { width: 32px; height: 32px; position: relative; flex: none; }
 .x::before, .x::after { content: ""; position: absolute; left: 7px; right: 7px; top: 15px; height: 2px; background: var(--ink); transform: rotate(45deg); }
 .x::after { transform: rotate(-45deg); }
@@ -478,3 +481,44 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 .deals li::before, .deals li::marker { content: none; }
 .deals .give { color: var(--mute, #666); }
 .deals .get { font-weight: 600; }
+
+/* ---------- 시간차 참여: 토론 요약 · 다시 보기 (.catchup은 입장 화면의 구경 안내 카드) ---------- */
+.catchup { border: 1px solid var(--ink); border-radius: var(--r); background: #fff; padding: 12px 14px; }
+.catchup.inline { margin-top: 16px; }
+.catchup b { font-size: 14.5px; }
+.catchup p { margin-top: 2px; font-size: 13px; color: var(--ink-2); }
+.catchup .row { display: flex; gap: 8px; margin-top: 10px; }
+.catchup .row .btn, .replay .row .btn { flex: 1; padding: 6px 8px; }
+/* 대화 맨 위: 언제든 요약을 보거나 처음부터 다시 볼 수 있다 */
+.tools { align-self: center; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; }
+.tools .link { font-size: 13px; padding: 4px 0; }
+/* 다시 보는 동안 입력창 자리에 두는 재생 조작 */
+.replay { display: flex; flex-direction: column; gap: 8px; }
+.foot .replay .left { margin-bottom: 0; }
+.replay .waitbar { margin-top: 0; }
+.recap-h { margin-top: 16px; font-size: 17px; font-weight: 700; line-height: 1.45; }
+.recap .sec { margin-top: 20px; }
+.recap ol, .recap ul { margin: 0; padding-left: 20px; font-size: 14.5px; }
+.recap li + li { margin-top: 6px; }
+.recap .stance { padding: 10px 0; border-top: 1px solid var(--line); font-size: 14.5px; }
+.recap .sec + .stance { border-top: 0; padding-top: 0; }
+.recap .stance b { display: block; font-size: 13px; margin-bottom: 2px; }
+/* 구경하는 사람: 항목을 눌러 골라 보고, 입력창 자리에는 지금 상태를 한 줄로 둔다 */
+.steps button.st:disabled { opacity: .55; }
+.watchbar { display: flex; align-items: flex-start; gap: 10px; font-size: 13.5px; color: var(--ink-2); }
+.watchbar .tag { margin-top: 1px; }
+a.btn { text-decoration: none; display: grid; place-items: center; }
+
+/* 여행 계획을 PDF로 저장(인쇄)할 때: 폰 프레임과 버튼을 걷어 내고 내용만 종이 폭에 맞춰 낸다 */
+@media print {
+  @page { margin: 16mm; }
+  html, body { height: auto; background: #fff; }
+  #app { display: block; min-height: 0; padding: 0; }
+  .phone { display: block; max-width: none; height: auto; border: 0; border-radius: 0; overflow: visible; }
+  .body { overflow: visible; padding: 0; }
+  .top, .steps, .foot, .toast, .no-print { display: none !important; }
+  .plan, .qrbox { break-inside: avoid; }
+  /* QR 코드는 작게, 글과 나란히 둔다: 한 장에 들어가게 */
+  .qrbox { flex-direction: row; justify-content: flex-start; gap: 14px; padding: 12px 14px; text-align: left; }
+  .qrbox .qr { width: 84px; flex: none; }
+}
