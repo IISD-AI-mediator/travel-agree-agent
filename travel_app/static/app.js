@@ -39,13 +39,27 @@ function josa(word, pair) {
 
 const deadlineText = (d) => (d ? `목표 시간 ${d}` : '목표 시간 없음');
 
-async function copy(text, toast) {
-  try { await navigator.clipboard.writeText(text); toast('복사했어요'); } catch {
+/** 복사했으면 true. quiet이면 성공 안내는 부른 쪽이 화면에서 직접 보여 준다 */
+async function copy(text, toast, quiet) {
+  const ok = () => { if (!quiet) toast('복사했어요'); return true; };
+  try { await navigator.clipboard.writeText(text); return ok(); } catch {
     const el = document.createElement('textarea');
     el.value = text; document.body.appendChild(el); el.select();
-    try { document.execCommand('copy'); toast('복사했어요'); } catch { toast('복사하지 못했어요. 직접 선택해 복사해 주세요.'); }
-    el.remove();
+    try {
+      if (!document.execCommand('copy')) throw new Error('copy');
+      return ok();
+    } catch { toast('복사하지 못했어요. 직접 선택해 복사해 주세요.'); return false; } finally { el.remove(); }
   }
+}
+
+const ICONS = {
+  copy: () => html`<rect x="5.5" y="5.5" width="8" height="8" rx="1.8" /><path d="M3.6 10.5h-.3a1.3 1.3 0 0 1-1.3-1.3V3.3A1.3 1.3 0 0 1 3.3 2h5.9a1.3 1.3 0 0 1 1.3 1.3v.3" />`,
+  check: () => html`<path d="M3 8.4l3.2 3.2L13 4.8" />`,
+  next: () => html`<path d="M2.5 8h11M9.5 4l4 4-4 4" />`,
+};
+
+function Icon({ name }) {
+  return html`<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${ICONS[name]()}</svg>`;
 }
 
 /** 링크를 QR 코드의 검은 칸 경로로 바꾼다. 브라우저 안에서 만들며 링크를 밖으로 보내지 않는다. */
@@ -312,18 +326,38 @@ function Create() {
 
 function Invite({ pub, onNext, toast }) {
   const link = `${location.origin}/r/${pub.id}`;
+  // 링크를 복사했거나('copy') QR 코드를 크게 띄웠으면('qr') 보낸 것으로 보고 강조를 '내 의견 남기기'로 넘긴다.
+  // 메신저에 다녀오느라 화면을 새로 읽어도 남도록 세션에 둔다
+  const [sent, setSent] = useState(() => session.get(ROOM_ID).sent || '');
+  const [qr, setQr] = useState(false);
+  const [nudged, setNudged] = useState(false);
+  const mark = (how) => { if (sent === 'copy') return; session.set(ROOM_ID, { sent: how }); setSent(how); };
+  const copyLink = async () => { if (await copy(link, toast, true)) mark('copy'); };
+  const next = () => {
+    if (sent || nudged) return onNext();
+    setNudged(true); // 안내는 한 번만. 다시 누르면 그대로 넘어간다
+    toast('아직 링크를 안 보냈어요. 대기 화면에서도 보낼 수 있어요');
+  };
+  const copied = sent === 'copy';
   return html`
-    <${Frame} title="초대하기" footer=${html`<button class="btn ghost" onClick=${onNext}>내 의견 남기기</button>`}>
-      <h1>${josa(pub.title, '을/를')} 위한${'\n'}방을 만들었어요</h1>
+    <${Frame} title="초대하기"
+      overlay=${qr && html`<${QRSheet} link=${link} onClose=${() => setQr(false)} />`}
+      footer=${html`
+        <p class="foot-hint">${sent ? '링크를 보냈다면, 이제 내 조건을 알려주세요' : '먼저 링크를 보내고 나서 내 조건을 남겨도 늦지 않아요'}</p>
+        <button class=${`btn icon${sent ? '' : ' ghost'}`} onClick=${next}>내 의견 남기기<${Icon} name="next" /></button>`}>
+      <h1>${pub.title} 방을${'\n'}만들었어요</h1>
       <p class="sub">함께 갈 사람에게 초대 링크를 보내주세요.</p>
       <span class="label">초대 링크</span>
       <div class="field" style="font-size:14px;overflow:hidden;white-space:nowrap">${link.replace(/^https?:\/\//, '')}</div>
-      <button class="btn" style="margin-top:8px" onClick=${() => copy(link, toast)}>초대 링크 복사</button>
-      <div class="qrbox">
+      <button class=${`btn icon${copied ? ' done' : sent ? ' ghost' : ''}`} style="margin-top:8px" onClick=${copyLink}>
+        ${copied ? html`<${Icon} name="check" />링크를 복사했어요 · 다시 복사` : html`<${Icon} name="copy" />초대 링크 복사`}
+      </button>
+      <span class="sr" role="status">${copied ? '링크를 복사했어요' : ''}</span>
+      <button class="qrbox" aria-label="초대 링크 QR 코드 크게 보기" onClick=${() => { setQr(true); mark('qr'); }}>
         <${QR} text=${link} label="초대 링크 QR 코드" />
-        <p>휴대폰 카메라로 찍으면 바로 들어올 수 있어요.</p>
-      </div>
-      <p class="note">${[`${pub.origin} 출발`, pub.trip, deadlineText(pub.deadline)].filter(Boolean).join(' · ')}</p>
+        <span class="cap">휴대폰 카메라로 찍으면 바로 들어올 수 있어요.</span>
+      </button>
+      <p class="note">${[`${pub.origin} 출발`, pub.trip].filter(Boolean).join(' · ')}<br />${deadlineText(pub.deadline)}</p>
     <//>`;
 }
 

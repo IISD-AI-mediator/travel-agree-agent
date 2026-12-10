@@ -98,6 +98,12 @@ input.field:focus { outline: none; border-color: var(--ink); }
 .btn.ghost:disabled { color: #a5a5a5; background: #fff; border-color: var(--line); }
 .btn.sm { min-height: 40px; width: auto; padding: 6px 14px; font-size: 14px; }
 .btn.auto { width: auto; flex: none; }
+.btn.icon { display: flex; align-items: center; justify-content: center; gap: 8px; }
+/* 할 일을 마친 버튼: 다시 누를 수 있지만 강조는 내려놓는다 */
+.btn.done { background: #f1f8f2; color: #27733d; border-color: #cfe6d4; }
+.ic { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.foot-hint { color: var(--ink-2); font-size: 13px; text-align: center; margin-bottom: 6px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* 선택 카드 · 칩 */
 .opt { width: 100%; text-align: left; border: 1px solid var(--field); border-radius: var(--r); padding: 16px; display: block; background: #fff; }
@@ -211,9 +217,10 @@ input.field:focus { outline: none; border-color: var(--ink); }
 .mini .links { flex: none; display: flex; gap: 12px; margin-left: 12px; }
 
 /* QR 코드: 카메라가 읽도록 항상 흰 바탕에 검정으로 그린다 */
-.qrbox { margin-top: 12px; padding: 16px; border: 1px solid var(--field); border-radius: 12px; background: #fff; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
-.qrbox p { color: var(--mute); font-size: 13px; }
+.qrbox { width: 100%; margin-top: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+.qrbox p, .qrbox .cap { color: var(--mute); font-size: 13px; }
 .qr { display: block; width: 100%; max-width: 184px; height: auto; }
+.sheet .qr { max-width: 248px; } /* 크게 띄운 QR 코드 */
 .choice { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; border: 1px solid var(--field); border-radius: 8px; padding: 12px; margin-top: 8px; text-align: left; font-size: 14px; }
 .choice.on { background: var(--chip); border-color: var(--ink); }
 .choice .l { font-weight: 700; font-size: 13px; flex: none; }
