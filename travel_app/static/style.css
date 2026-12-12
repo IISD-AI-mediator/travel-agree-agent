@@ -26,7 +26,7 @@ body {
   -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
   word-break: keep-all; overflow-wrap: anywhere;
 }
-button, input, select { font: inherit; color: inherit; letter-spacing: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; }
 button:disabled { cursor: default; }
 h1, h2, h3, p { margin: 0; }
@@ -84,8 +84,8 @@ h1 { font-size: 27px; line-height: 1.32; font-weight: 700; letter-spacing: -0.02
   width: 100%; height: 52px; padding: 0 14px; border: 1px solid var(--field); border-radius: var(--r); background: #fff;
   display: flex; align-items: center; justify-content: space-between; text-align: left;
 }
-input.field::placeholder { color: #9a9a9a; }
-input.field:focus { outline: none; border-color: var(--ink); }
+input.field::placeholder, textarea.field::placeholder { color: #9a9a9a; }
+input.field:focus, textarea.field:focus { outline: none; border-color: var(--ink); }
 .field.fixed { background: var(--card); color: var(--ink-2); }
 .field .chev { width: 8px; height: 8px; border-right: 1.5px solid var(--ink); border-bottom: 1.5px solid var(--ink); transform: rotate(45deg) translate(-2px, -2px); flex: none; }
 
@@ -136,8 +136,11 @@ input.field:focus { outline: none; border-color: var(--ink); }
 .bub.wide { max-width: 100%; align-self: stretch; }
 .bub.typing { color: var(--mute); letter-spacing: 3px; }
 .quick-row { display: flex; gap: 8px; flex-wrap: wrap; }
-.composer { display: flex; gap: 8px; }
-.composer input { flex: 1; min-width: 0; }
+.composer { display: flex; gap: 8px; align-items: flex-end; }
+/* 글이 길어지면 줄 수만큼 커진다: 1줄 52px, 최대 5줄(148px). 그 뒤로는 칸 안에서 스크롤한다 */
+.composer textarea { flex: 1; min-width: 0; display: block; height: 52px; min-height: 52px; max-height: 148px; padding: 13px 14px; line-height: 24px; resize: none; overflow-y: auto; scrollbar-width: thin; }
+/* 아이폰은 16px보다 작은 입력칸을 누르면 화면을 확대해 오른쪽이 잘린다 */
+@media (pointer: coarse) { .composer textarea { font-size: 16px; } }
 .send { flex: none; width: 52px; height: 52px; border-radius: var(--r); background: var(--ink); display: grid; place-items: center; }
 .send::before { content: ""; width: 9px; height: 9px; border-left: 2px solid #fff; border-top: 2px solid #fff; transform: rotate(45deg) translate(2px, 2px); }
 .send:disabled { background: #bdbdbd; }

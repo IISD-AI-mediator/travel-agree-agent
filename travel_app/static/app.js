@@ -627,6 +627,14 @@ function CondForm({ view, frame, onBack, onSend }) {
 function Composer({ placeholder, onSend, disabled, hint, retainOnFailure, describedBy, onTyping }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const box = useRef(null);
+  // 글이 길어지면 입력칸이 줄 수만큼 커진다. 가장 큰 높이는 CSS가 정하고, 그 뒤로는 칸 안에서 스크롤한다
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+  }, [text]);
   const go = async () => {
     const t = text.trim();
     if (!t || busy || disabled) return;
@@ -635,11 +643,13 @@ function Composer({ placeholder, onSend, disabled, hint, retainOnFailure, descri
       if (await onSend(t) === false && retainOnFailure) setText((current) => current || t);
     } finally { setBusy(false); }
   };
+  // Enter는 보내기, Shift+Enter는 줄바꿈
+  const onKey = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } };
   return html`
     ${hint}
     <div class="composer">
-      <input class="field" placeholder=${placeholder} aria-label=${placeholder} aria-describedby=${describedBy} value=${text} maxlength="200" disabled=${disabled}
-        onInput=${(e) => { setText(e.target.value); onTyping?.(!!e.target.value.trim()); }} onKeyDown=${(e) => e.key === 'Enter' && !e.isComposing && go()} />
+      <textarea class="field" ref=${box} rows="1" placeholder=${placeholder} aria-label=${placeholder} aria-describedby=${describedBy} value=${text} maxlength="200" disabled=${disabled}
+        onInput=${(e) => { setText(e.target.value); onTyping?.(!!e.target.value.trim()); }} onKeyDown=${onKey}></textarea>
       <button class="send" aria-label="보내기" disabled=${!text.trim() || busy || disabled} onClick=${go}></button>
     </div>`;
 }
@@ -658,9 +668,11 @@ function useFollowBottom(dep, last) {
   const latest = useRef(last);
   const seen = useRef(last);      // 맨 아래에서 마지막으로 본 말
   const [away, setAway] = useState(false);
+  const pin = useRef(0);          // jump 직후 잠깐: 내려가는 사이 말풍선이 더해져도 '위를 읽는 중'으로 치지 않는다
   latest.current = last;
   const jump = () => {
     stick.current = true; seen.current = latest.current; setAway(false);
+    pin.current = Date.now() + 400;
     const el = ref.current;
     if (el) el.scrollTop = el.scrollHeight;
   };
@@ -671,12 +683,16 @@ function useFollowBottom(dep, last) {
     if (!el) return undefined;
     const onScroll = () => {
       const at = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      if (at) pin.current = 0; else if (Date.now() < pin.current) return;
       stick.current = at;
       if (at) seen.current = latest.current;
       setAway(!at);
     };
     el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
+    // 입력칸이 커지거나 키보드가 올라와 대화 영역이 줄어도, 맨 아래를 보던 중이면 최신 말이 가려지지 않게 한다
+    const resized = new ResizeObserver(() => { if (stick.current) el.scrollTop = el.scrollHeight; });
+    resized.observe(el);
+    return () => { el.removeEventListener('scroll', onScroll); resized.disconnect(); };
   }, []);
   useEffect(() => {
     if (!stick.current) return;
@@ -687,20 +703,33 @@ function useFollowBottom(dep, last) {
   return { ref, away, fresh: away && last > seen.current, jump, follow };
 }
 
+/** 새 말 알림: 위쪽을 읽는 동안 온 가장 최근 말을 입력창 위에 한 줄로 보여 준다. 누르면 최신 대화로 내려간다 */
+function NewMsg({ by, initial, text, me, onClick }) {
+  return html`
+    <button class=${`newmsg${me ? ' me' : ''}`} aria-label="새 대화가 있어요. 최신 대화로 이동" onClick=${onClick}>
+      <span class="av" aria-hidden="true">${(initial || by).slice(0, 1)}</span><b>${by}</b><span class="tx">${text}</span>
+    </button>`;
+}
+
 function Chat({ view, act, frame, onBack, onDone }) {
   const { cur } = view;
   // 서버는 내 말을 Agent의 답과 함께 저장한다. 그때까지는 보낸 말을 화면에 먼저 보여 준다
   const [sent, setSent] = useState(null);
   const wait = !!sent;
   const mine = sent && sent.at === cur.my.chat.length ? sent.text : null;
-  const ref = useStickBottom(`${cur.my.chat.length}${wait}${cur.my.chatDone}`);
+  // 위쪽을 읽고 있으면 Agent의 답이 와도 화면을 끌어내리지 않고, 아래에 새 말 알림만 띄운다
+  const { ref, fresh, jump } = useFollowBottom(`${cur.my.chat.length}${wait}${cur.my.chatDone}`, cur.my.chat.length);
   const send = async (text) => {
+    jump();
     setSent({ text, at: cur.my.chat.length });
     try { return await act('chat', { stage: cur.key, text }); } finally { setSent(null); }
   };
+  const newest = fresh && cur.my.chat[cur.my.chat.length - 1];
   return html`
     <${Frame} ...${frame} back=${onBack} bodyRef=${ref}
-      footer=${html`<${Composer} placeholder="답변 입력" onSend=${send} retainOnFailure />`}>
+      footer=${html`
+        ${newest && html`<${NewMsg} by=${newest.role === 'user' ? '나' : '내 Agent'} text=${newest.text} me=${newest.role === 'user'} onClick=${jump} />`}
+        <${Composer} placeholder="답변 입력" onSend=${send} retainOnFailure />`}>
       <div class="agent-h">내 Agent</div>
       <div class="lock">이 대화는 나와 Agent만 볼 수 있어요.</div>
       <div class="chat">
@@ -1491,10 +1520,7 @@ function Debate({ view, act, frame, f, phase, done, watching, toast, fromStart, 
     const by = newest.kind === 'judge' ? '심판' : newest.who === 'coord' ? '진행자' : newest.mine ? '내 대리인' : `${newest.name}의 대리인`;
     const said = newest.kind === 'judge' ? (newest.explanation?.summary || newest.text)
       : newest.kind === 'search' ? `웹에서 찾아봤어요: ‘${newest.text}’` : newest.text;
-    footer = html`
-      <button class=${`newmsg${newest.mine ? ' me' : ''}`} aria-label="새 대화가 있어요. 최신 대화로 이동" onClick=${jump}>
-        <span class="av" aria-hidden="true">${(newest.name || by).slice(0, 1)}</span><b>${by}</b><span class="tx">${said}</span>
-      </button>${footer}`;
+    footer = html`<${NewMsg} by=${by} initial=${newest.name} text=${said} me=${newest.mine} onClick=${jump} />${footer}`;
   }
 
   const lastAgent = (i) => { const p = items[i - 1]?.m; return p && p.kind === 'agent' ? p.who : null; };
