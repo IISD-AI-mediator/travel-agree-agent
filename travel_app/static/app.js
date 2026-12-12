@@ -308,9 +308,7 @@ function Create() {
       <input id="origin" class="field" placeholder="예) 서울" maxlength="20" value=${origin} onInput=${(e) => setOrigin(e.target.value)} />
       <span class="label">여행 날짜${needTrip ? '' : ' · 선택'}</span>
       <button id="trip" class="field" onClick=${() => setSheet('trip')}><span>${trip ? trip.text : '날짜 고르기'}</span><span class="chev"></span></button>
-      <p class="note">${setup && setup.ready && !setup.hotels
-        ? '이 서버는 숙박 요금 조회가 꺼져 있어요(SERPAPI_API_KEY 없음). 숙소 요금 조건은 “미확인”으로 남아요.'
-        : '숙소 요금을 이 날짜 기준으로 실제 조회해요.'}</p>
+      ${setup && setup.ready && !setup.hotels && html`<p class="note">이 서버는 숙박 요금 조회가 꺼져 있어요(SERPAPI_API_KEY 없음). 숙소 요금 조건은 “미확인”으로 남아요.</p>`}
       <span class="label">정할 것</span>
       <div class="field fixed">여행지 → 숙소 → 음식점${foodCount > 1 ? ` ${foodCount}곳` : ''}</div>
       <span class="label" id="food-count">음식점은 몇 곳을 정할까요?</span>
