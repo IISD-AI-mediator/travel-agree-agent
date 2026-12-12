@@ -779,7 +779,8 @@ function CondCard({ view, act }) {
 function Confirm({ view, act, frame, onBack, onMore }) {
   const { cur } = view;
   const [yes, setYes] = useState(false);
-  const ref = useStickBottom(`${yes}${cur.my.conds.map((c) => c.level).join()}`);
+  // "네"를 눌러 조건 카드가 나올 때만 아래로 내린다. 꼭 지켜요 / 양보 가능해요를 고를 때는 화면을 움직이지 않는다
+  const ref = useStickBottom(`${yes}`);
   // 간단 질문형으로 답한 내용은 대화처럼 다시 보여 준다
   const recap = [];
   if (!cur.my.chat.length) {
