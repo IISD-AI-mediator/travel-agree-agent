@@ -406,7 +406,10 @@ function Join({ pub, hostKey, onJoined }) {
             <div class="row"><a class="btn sm" href=${`/w/${pub.id}`}>토론 구경하기</a></div>
           </div>`
         : html`<div class="notice">대리인들의 토론에 나온 조건과 발언은 모든 참여자와, 이 방의 링크로 구경하는 사람에게 보여요. 조건을 입력하는 대화는 나에게만 보여요.</div>
-          <p class="note">의견을 내지 않고 보기만 하려면 <a class="link" style="font-size:13px" href=${`/w/${pub.id}`}>참여하지 않고 구경하기</a></p>`}
+          ${hostKey
+            // 입장 마감은 방에 들어온 방장만 할 수 있다. 방장이 구경으로 빠지면 토론이 시작되지 않으므로 구경 링크를 내주지 않는다
+            ? html`<p class="note">방을 만든 사람은 들어와서 입장을 마감해야 대리인들의 토론이 시작돼요.</p>`
+            : html`<p class="note">의견을 내지 않고 보기만 하려면 <a class="link" style="font-size:13px" href=${`/w/${pub.id}`}>참여하지 않고 구경하기</a></p>`}`}
     <//>`;
 }
 
@@ -601,6 +604,7 @@ function CondForm({ view, frame, onBack, onSend }) {
       <div class="kicker">내 Agent · ${where}${cur.label}${cur.pickCount > 1 ? ` ${cur.pickCount}곳` : ''}</div>
       <h1>원하는 조건을 고르고${'\n'}얼마나 중요한지 알려주세요</h1>
       <p class="sub">답을 고르면 바로 아래에서 ‘꼭 지켜요’와 ‘양보 가능해요’를 정할 수 있어요.</p>
+      <p class="note">꼭 지켜요: 대리인이 끝까지 지키는 조건 · 양보 가능해요: 다른 사람의 조건과 부딪히면 양보할 수 있는 조건</p>
       ${cur.lessons.length > 0 && html`
         <div class="notice col"><b>${cur.attempt}번째 시도예요</b>
           <span>${cur.lessons[cur.lessons.length - 1]}</span></div>`}
@@ -617,7 +621,6 @@ function CondForm({ view, frame, onBack, onSend }) {
           </div>
         </section>`}
       ${qs.map((q, i) => html`<${FormQuestion} key=${q.key} q=${q} n=${i + 1} a=${answers[q.key]} set=${(v) => set(q.key, v)} />`)}
-      <p class="note">꼭 지켜요: 대리인이 끝까지 지키는 조건 · 양보 가능해요: 다른 사람의 조건과 부딪히면 양보할 수 있는 조건</p>
     <//>`;
 }
 
@@ -1407,8 +1410,9 @@ function Debate({ view, act, frame, f, phase, done, watching, toast, fromStart, 
   const canHold = !done && f.canIntervene && (phase === 'debate' || phase === 'judge');
   // 다시 보기: 대리인이 한 번이라도 말한 토론이면 대화 맨 위에서 열 수 있다 (늦게 들어온 사람, 구경하는 사람)
   const canReplay = f.msgs.some((m) => m.kind === 'agent');
-  // 토론 요약: 참여자는 결과 화면에서 본다. 대화방에는 두지 않는다. 구경하는 사람은 결과 화면이 없으므로 여기서 연다
-  const canRecap = canReplay && !!watching;
+  // 토론 요약: 참여자는 결과 화면에서 본다. 대화방에는 두지 않는다. 구경하는 사람은 결과 화면이 없으므로 여기서 연다.
+  // 승인 / 거부까지 끝나 결과가 정해진 뒤에만 둔다 (거부되면 토론이 이어지므로, 그 전의 요약은 내놓지 않는다)
+  const canRecap = canReplay && !!watching && done;
 
   // 쓰는 동안에는 대화를 멈춰 둔다: 다 쓰기 전에 토론이 끝나 버리지 않게 한다
   const stopHold = (tell) => {
@@ -1475,7 +1479,7 @@ function Debate({ view, act, frame, f, phase, done, watching, toast, fromStart, 
           <button class="btn sm" onClick=${endReplay}>${done ? '끝까지 보기' : '최신 대화로'}</button>
         </div>
       </div>`;
-  } else if (watching) footer = html`${watching}${canRecap && (done || phase !== 'debate') && html`<button class="btn ghost" onClick=${() => setSheet('recap')}>토론 요약 보기</button>`}`;
+  } else if (watching) footer = html`${watching}${canRecap && html`<button class="btn ghost" onClick=${() => setSheet('recap')}>토론 요약 보기</button>`}`;
   else if (done) footer = html`<button class="btn" onClick=${onConclude}>결과 보기</button>`;
   else if (error) footer = html`<${ErrorCard} error=${error} act=${act} />`;
   else if (phase === 'review') footer = html`<button class="btn" onClick=${onReview}>심판의 후보 보고 승인 / 거부하기</button>${composer}`;
