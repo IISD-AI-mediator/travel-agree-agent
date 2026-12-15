@@ -2,9 +2,13 @@
 
 여럿이 **여행지, 숙소, 음식점**을 순서대로 정하는 웹 앱입니다. 각자 원하는 조건을 입력하면 AI 대리인들이 후보를 조사하고 토론합니다. 참여자들은 추천 이유를 보고 투표한 뒤 완성된 계획을 링크로 공유하거나 이미지와 PDF로 저장할 수 있습니다.
 
-[설치](#설치) · [키 없이 체험하기](#키-없이-체험하기) · [실제 API로 실행하기](#실제-api로-실행하기) · [최신 릴리즈](https://github.com/IISD-AI-mediator/travel-agree-agent/releases/latest)
+## 1. Render에서 바로 열기
 
-## 설치
+[여행 의견 조율 Agent 웹사이트](https://travel-agree-agent-hhrq.onrender.com)를 클릭하면 바로 열립니다.
+
+## 2. 로컬에서 설치하고 실행하기
+
+### 설치
 
 Git과 [Python 3.13.9](.python-version)를 준비하세요. 프런트엔드는 별도 빌드가 필요 없습니다.
 
@@ -43,7 +47,9 @@ conda activate travel-agree
 
 </details>
 
-## 키 없이 체험하기
+### 실행
+
+**API 키 없이 체험하기**
 
 ```bash
 python scripts/mock_server.py
@@ -51,13 +57,13 @@ python scripts/mock_server.py
 
 [http://127.0.0.1:8000](http://127.0.0.1:8000)에서 모의 AI와 예시 장소로 전체 흐름을 체험할 수 있습니다. 방장 포함 **최소 2명**이 필요합니다. 혼자라면 브라우저 탭 두 개로 진행하세요.
 
+<details>
+<summary>탭 두 개로 테스트하는 방법과 화면 예시</summary>
+
 1. 여행 이름과 날짜, 음식점 수(1~3곳)를 정하고 **링크 생성하기**를 누릅니다.
 2. 초대 링크를 복사한 뒤 원래 탭에서 **내 의견 남기기**를 눌러 입장합니다. 새 탭에 링크를 붙여 넣고 다른 별명으로 입장합니다.
 3. 두 탭에서 **간단 질문형**으로 조건을 제출하고 대리인을 설정합니다. 방장 탭에서 **입장 마감하기**를 누르면 조사가 시작됩니다.
 4. 토론이 끝나면 각 탭에서 후보마다 승인 또는 거부를 선택해 보냅니다. 두 명이 참여한 방에서는 둘 다 승인한 후보만 확정됩니다.
-
-<details>
-<summary>화면 예시 보기 · 바다와 산을 원하는 두 사람이 속초를 고르는 과정</summary>
 
 | 조건 입력 | 대리인 토론 | 여행 계획 |
 | :---: | :---: | :---: |
@@ -65,7 +71,7 @@ python scripts/mock_server.py
 
 </details>
 
-## 실제 API로 실행하기
+**실제 AI와 장소 검색 사용하기**
 
 모의 서버가 실행 중이면 `Ctrl+C`로 종료합니다. 저장소 루트에 `.env`가 없다면 [.env.example](.env.example)을 `.env`로 복사합니다.
 
@@ -89,10 +95,15 @@ python -m travel_app
 
 > 실제 실행 시 조건과 대화가 AI 제공사에 전송되며 API 사용료가 발생할 수 있습니다. 방 링크를 아는 사람은 별명, 제출한 조건과 토론을 볼 수 있으니 공유 범위에 유의하세요.
 
-## 실행 확인
+<details>
+<summary>로컬 서버 상태 확인과 테스트</summary>
 
 - [`/healthz`](http://localhost:8000/healthz)에서 서버와 DB 연결을, [`/api/status`](http://localhost:8000/api/status)에서 방 생성에 필요한 설정(`ready`)을 확인합니다.
 - `python -m unittest discover -s tests -v`로 API 키 없이 회귀 테스트를 실행합니다.
 - `python scripts/check_live_providers.py`는 실제 외부 서비스를 호출하므로 API 사용료가 발생할 수 있습니다.
 
-[화면 흐름](docs/design/travel-flow.md) · [구현과 조율 규칙](docs/design/travel-implementation.md) · [HTTP API](docs/api/travel.md) · [검증 방법](docs/test/verification.md) · [Render 배포 설정](render.yaml)
+</details>
+
+---
+
+[최신 릴리즈](https://github.com/IISD-AI-mediator/travel-agree-agent/releases/latest) · [화면 흐름](docs/design/travel-flow.md) · [구현과 조율 규칙](docs/design/travel-implementation.md) · [HTTP API](docs/api/travel.md) · [검증 방법](docs/test/verification.md)
